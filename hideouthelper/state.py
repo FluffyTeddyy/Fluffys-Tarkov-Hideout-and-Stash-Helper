@@ -1,0 +1,196 @@
+"""What the helper knows about your hideout: station levels and how many of each item you have.
+Saved to state.json next to the app after every change."""
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .data import ROOT, HideoutDb, ItemReq, Station
+
+STATE_PATH = ROOT / "state.json"
+
+
+@dataclass
+class Need:
+    key: str
+    item_id: str
+    fir: bool
+    total: int
+    have: int | None
+    uses: list[tuple[Station, int, int]] = field(default_factory=list)  # (station, level, count)
+    # When only the other kind was scanned: ("max", n) = Found-in-Raid ones are among your n,
+    # ("min", n) = you have at least your n Found-in-Raid ones.
+    bound: tuple[str, int] | None = None
+
+    @property
+    def missing(self) -> int | None:
+        if self.have is not None:
+            return max(0, self.total - self.have)
+        if self.bound == ("max", 0):
+            return self.total  # none at all, so no Found-in-Raid ones either
+        if self.bound and self.bound[0] == "min" and self.bound[1] >= self.total:
+            return 0
+        return None
+
+    @property
+    def missing_range(self) -> tuple[int, int] | None:
+        """(at least, at most) still to find when the exact count isn't known."""
+        if self.missing is not None:
+            return self.missing, self.missing
+        if self.bound is None:
+            return None
+        kind, n = self.bound
+        return (max(0, self.total - n), self.total) if kind == "max" else (0, max(0, self.total - n))
+
+
+class State:
+    def __init__(self, path: Path = STATE_PATH):
+        self.path = path
+        self.levels: dict[str, int] = {}          # station id -> built level (0 = not built)
+        self.have: dict[str, dict] = {}           # ItemReq.key -> {"count": n, "at": unix time}
+        self.hidden: set[str] = set()             # stations you don't care about
+        # stations being upgraded right now; their level above is the one being built, since its
+        # items are already handed in
+        self.upgrading: set[str] = set()
+        if path.exists():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                self.levels = {k: int(v) for k, v in raw.get("levels", {}).items()}
+                self.have = raw.get("have", {})
+                self.hidden = set(raw.get("hidden", []))
+                self.upgrading = set(raw.get("upgrading", []))
+            except (ValueError, OSError):
+                pass
+
+    def save(self) -> None:
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"levels": self.levels, "have": self.have, "hidden": sorted(self.hidden),
+                                   "upgrading": sorted(self.upgrading)},
+                                  indent=1), encoding="utf-8")
+        tmp.replace(self.path)
+
+    # ----- reads -----
+    def level_of(self, st: Station) -> int | None:
+        return self.levels.get(st.id)
+
+    def have_of(self, req: ItemReq) -> int | None:
+        v = self.have.get(req.key)
+        return None if v is None else int(v["count"])
+
+    def have_bound(self, req: ItemReq) -> tuple[str, int] | None:
+        """The game shows only Found-in-Raid items for a FIR requirement and all of them otherwise.
+        If just the other kind was scanned it still bounds this one (see Need.bound)."""
+        if self.have_of(req) is not None:
+            return None
+        other = self.have_of(ItemReq(req.item_id, req.count, not req.fir))
+        if other is None:
+            return None
+        return ("max", other) if req.fir else ("min", other)
+
+    def have_age(self, req: ItemReq) -> float | None:
+        v = self.have.get(req.key)
+        return None if v is None else time.time() - float(v.get("at", 0))
+
+    # ----- writes -----
+    def set_level(self, st: Station, lvl: int | None) -> bool:
+        if lvl is None:
+            changed = st.id in self.levels
+            self.levels.pop(st.id, None)
+            return changed
+        changed = self.levels.get(st.id) != lvl
+        self.levels[st.id] = lvl
+        return changed
+
+    def set_upgrading(self, st: Station, on: bool) -> bool:
+        changed = (st.id in self.upgrading) != on
+        (self.upgrading.add if on else self.upgrading.discard)(st.id)
+        return changed
+
+    def apply_bar(self, st: Station, shown: int, upgrading: bool) -> bool:
+        """A level read from the station bar. While it says "Upgrading" the bar still shows the old
+        level, so count it as the one being built. Returns whether anything changed."""
+        if upgrading:
+            changed = self.set_level(st, min(shown + 1, st.max_level))
+            return self.set_upgrading(st, True) or changed
+        if st.id in self.upgrading and self.level_of(st) == shown + 1:
+            return False  # still being built; the "Upgrading" text just wasn't read this time
+        changed = self.set_level(st, shown)
+        return self.set_upgrading(st, False) or changed
+
+    def set_have(self, req: ItemReq, n: int) -> None:
+        self.have[req.key] = {"count": max(0, int(n)), "at": time.time()}
+
+    # ----- the shopping list -----
+    def needs(self, db: HideoutDb, all_levels: bool = False) -> list[Need]:
+        """Everything still to collect for the next level of each station you track (or for every
+        level you haven't built yet). Stations with an unknown level are left out."""
+        out: dict[str, Need] = {}
+        for st in db.ordered():
+            cur = self.level_of(st)
+            if cur is None or st.id in self.hidden or cur >= st.max_level:
+                continue
+            last = st.max_level if all_levels else cur + 1
+            for n in range(cur + 1, last + 1):
+                lv = st.level(n)
+                if lv is None:
+                    continue
+                for q in lv.items:
+                    need = out.get(q.key)
+                    if need is None:
+                        need = out[q.key] = Need(q.key, q.item_id, q.fir, 0, self.have_of(q))
+                    need.total += q.count
+                    need.uses.append((st, n, q.count))
+        for need in out.values():
+            need.bound = self.have_bound(ItemReq(need.item_id, need.total, need.fir))
+        return list(out.values())
+
+    # ----- what to scan next -----
+    def scan_plan(self, needs: list[Need]) -> tuple[list[ScanStop], list[Need]]:
+        """Which upgrade windows to open so every unknown count gets read, as few as possible.
+
+        The game only shows a station's *next* level, so a count can be read at a station whose next
+        level needs that same item (Found-in-Raid or not, as it must match). Returns the stops, most
+        useful first, and the unknown items no window shows yet (only later levels need them)."""
+        unknown = [n for n in needs if n.missing is None]
+        windows: dict[str, ScanStop] = {}
+        for n in unknown:
+            for st, lvl, _ in n.uses:
+                if lvl == (self.level_of(st) or 0) + 1 and st.id not in self.upgrading:
+                    stop = windows.setdefault(st.id, ScanStop(st, lvl))
+                    if n not in stop.items:
+                        stop.items.append(n)
+        stops: list[ScanStop] = []
+        left = {n.key for n in unknown if any(n in s.items for s in windows.values())}
+        while left:
+            best = max(windows.values(), key=lambda s: (sum(n.key in left for n in s.items), -len(s.items)))
+            best.new = [n for n in best.items if n.key in left]
+            if not best.new:
+                break
+            left -= {n.key for n in best.new}
+            stops.append(best)
+            del windows[best.station.id]
+        later = [n for n in unknown if not any(n in s.items for s in stops)]
+        return stops, later
+
+    def after_upgrade(self, needs: list[Need]) -> list[ScanStop]:
+        """Stations being upgraded whose next window will show unknown counts once they're done."""
+        out: dict[str, ScanStop] = {}
+        for n in needs:
+            if n.missing is not None:
+                continue
+            for st, lvl, _ in n.uses:
+                if st.id in self.upgrading and lvl == (self.level_of(st) or 0) + 1:
+                    stop = out.setdefault(st.id, ScanStop(st, lvl))
+                    stop.items.append(n)
+                    stop.new.append(n)
+        return list(out.values())
+
+
+@dataclass
+class ScanStop:
+    station: Station
+    level: int                                              # the upgrade window to open
+    items: list[Need] = field(default_factory=list)          # unknown counts it shows
+    new: list[Need] = field(default_factory=list)            # ...that no earlier stop already covers
