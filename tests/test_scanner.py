@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 import pytest
 
-from hideouthelper.data import HideoutDb
+from hideouthelper.data import HideoutDb, refresh_data
 from hideouthelper.scanner import COUNT_RE, Scanner, ScanResult, to_int
 from hideouthelper.state import State
 
@@ -14,6 +14,8 @@ FIX = Path(__file__).parent / "fixtures"
 
 @pytest.fixture(scope="module")
 def db():
+    problems = refresh_data("pve")  # a fresh copy has no tarkov.dev data yet
+    assert not problems, problems
     return HideoutDb("pve")
 
 
