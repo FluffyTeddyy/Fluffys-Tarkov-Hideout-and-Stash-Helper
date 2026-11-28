@@ -10,11 +10,18 @@ Unofficial fan tool; not affiliated with Battlestate Games.
 
 Needs Windows 10/11 and [Python 3.12](https://www.python.org/downloads/) (3.13 works too).
 
-1. Click **Code → Download ZIP** on this page and unzip it anywhere, or
-   `git clone https://github.com/FluffyTeddyy/Teddys-Tarkov-Hideout-Helper`.
+1. Download the zip from the latest
+   [release](https://github.com/FluffyTeddyy/Teddys-Tarkov-Hideout-Helper/releases/latest)
+   and unzip it anywhere.
 2. Double-click `run.bat`. The first start sets itself up: it downloads about 150 MB of packages
-   into a `.venv` folder next to it (about 230 MB on disk once unused parts are trimmed).
+   into a `.venv` folder next to it (about 210 MB on disk once unused parts are trimmed).
    After that it starts right away.
+
+**Updates are automatic**: each start of `run.bat` checks GitHub (about a second, skipped when
+offline) and installs a newer release first. Your progress (`state.json`), settings
+(`config.json`) and downloaded data are never touched. To turn it off, add
+`"check_for_app_updates": false` to `config.json`. (A `git clone` doesn't update itself; use
+`git pull`.)
 
 To uninstall, delete the folder.
 
@@ -62,5 +69,9 @@ In the window:
 ## Tests
 
 ```
+.venv\Scripts\python -m pip install pytest
 .venv\Scripts\python -m pytest tests
 ```
+
+New versions are published with `python -m tools.publish_release "what changed"` (bumps
+`VERSION`, builds the zip, pushes, and creates the GitHub release that everyone's `run.bat` picks up).

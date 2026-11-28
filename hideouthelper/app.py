@@ -681,7 +681,11 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.cfg, self.db, self.state = cfg, db, state
         self.highlight: str | None = None
-        self.setWindowTitle("Tarkov Hideout Helper")
+        try:
+            ver = (data.ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        except OSError:
+            ver = ""
+        self.setWindowTitle(f"Tarkov Hideout Helper {ver}".strip())
         self.resize(1120, 860)
         if cfg.get("always_on_top"):
             self.setWindowFlag(Qt.WindowStaysOnTopHint, True)

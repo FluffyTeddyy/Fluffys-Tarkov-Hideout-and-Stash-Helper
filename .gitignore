@@ -7,3 +7,5 @@ state.*.json
 config.json
 *.log
 *.tmp
+dist/
+MANIFEST.txt
