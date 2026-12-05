@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .data import ROOT, HideoutDb, ItemReq, Station
+from .data import ROOT, HideoutDb, ItemReq, QuestUse, Station
 
 STATE_PATH = ROOT / "state.json"
 
@@ -54,6 +54,7 @@ class State:
         # stations being upgraded right now; their level above is the one being built, since its
         # items are already handed in
         self.upgrading: set[str] = set()
+        self.done_quests: set[str] = set()        # quest names you've finished (marked in the search)
         if path.exists():
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
@@ -61,13 +62,15 @@ class State:
                 self.have = raw.get("have", {})
                 self.hidden = set(raw.get("hidden", []))
                 self.upgrading = set(raw.get("upgrading", []))
+                self.done_quests = set(raw.get("done_quests", []))
             except (ValueError, OSError):
                 pass
 
     def save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps({"levels": self.levels, "have": self.have, "hidden": sorted(self.hidden),
-                                   "upgrading": sorted(self.upgrading)},
+                                   "upgrading": sorted(self.upgrading),
+                                   "done_quests": sorted(self.done_quests)},
                                   indent=1), encoding="utf-8")
         tmp.replace(self.path)
 
@@ -102,6 +105,9 @@ class State:
         changed = self.levels.get(st.id) != lvl
         self.levels[st.id] = lvl
         return changed
+
+    def set_quest_done(self, name: str, done: bool) -> None:
+        (self.done_quests.add if done else self.done_quests.discard)(name)
 
     def set_upgrading(self, st: Station, on: bool) -> bool:
         changed = (st.id in self.upgrading) != on
@@ -194,3 +200,72 @@ class ScanStop:
     level: int                                              # the upgrade window to open
     items: list[Need] = field(default_factory=list)          # unknown counts it shows
     new: list[Need] = field(default_factory=list)            # ...that no earlier stop already covers
+
+
+# ----- can I sell it? -----
+@dataclass
+class ItemUse:
+    station: Station
+    level: int
+    count: int
+    fir: bool
+    when: str  # "next" (the next level), "later", or "unknown" (the station's level isn't known)
+
+
+@dataclass
+class SellAdvice:
+    uses: list[ItemUse]
+    have: int | None          # how many you have of any kind (None = never scanned)
+    have_fir: int | None      # how many of them are Found in Raid (None = never scanned)
+    quests: list[QuestUse] = field(default_factory=list)  # FIR hand-ins of quests not marked done
+    done_quests: list[QuestUse] = field(default_factory=list)
+
+    @property
+    def quest_fir(self) -> int:
+        """Found-in-Raid copies open quests take (only quests that take just this item)."""
+        return sum(q.count for q in self.quests if q.kinds == 1)
+
+    @property
+    def needed(self) -> int:
+        """Still needed by stations whose level is known (next and later levels)."""
+        return sum(u.count for u in self.uses if u.when != "unknown")
+
+    @property
+    def needed_fir(self) -> int:
+        return sum(u.count for u in self.uses if u.when != "unknown" and u.fir)
+
+    @property
+    def maybe(self) -> list[ItemUse]:
+        return [u for u in self.uses if u.when == "unknown"]
+
+    @property
+    def spare(self) -> int | None:
+        """How many you could sell and still finish every upgrade (None = your count isn't known)."""
+        if self.have is None:
+            return None
+        return max(0, self.have - self.needed)
+
+
+def sell_advice(state: State, db: HideoutDb, item_id: str) -> SellAdvice:
+    """Which hideout upgrades you haven't built still need this item, and how many you can spare.
+    Hidden stations don't count. Stations whose level isn't known count as "maybe"."""
+    uses: list[ItemUse] = []
+    for st in db.ordered():
+        if st.id in state.hidden:
+            continue
+        cur = state.level_of(st)
+        for lv in st.levels:
+            if cur is not None and lv.level <= cur:
+                continue
+            when = "unknown" if cur is None else ("next" if lv.level == cur + 1 else "later")
+            for q in lv.items:
+                if q.item_id == item_id:
+                    uses.append(ItemUse(st, lv.level, q.count, q.fir, when))
+    have = state.have_of(ItemReq(item_id, 0, False))
+    have_fir = state.have_of(ItemReq(item_id, 0, True))
+    if have is None and have_fir is not None:
+        have = None  # only the FIR count is known; the full count may be higher
+    qs = db.quest_uses.get(item_id, [])
+    return SellAdvice(uses, have, have_fir,
+                      [q for q in qs if q.name not in state.done_quests],
+                      [q for q in qs if q.name in state.done_quests])

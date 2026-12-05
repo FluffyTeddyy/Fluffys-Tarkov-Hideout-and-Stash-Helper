@@ -1,6 +1,7 @@
 """Tarkov Hideout Helper: press the hotkey in the hideout, see everything you still need."""
 from __future__ import annotations
 
+import html
 import json
 import logging
 import sys
@@ -15,12 +16,12 @@ import numpy as np
 from PySide6.QtCore import QObject, QPoint, QRect, QSize, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout,
-                               QHBoxLayout, QLabel, QLayout, QMainWindow, QMenu, QMessageBox, QPushButton,
+                               QHBoxLayout, QLabel, QLayout, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
                                QScrollArea, QSizePolicy, QTabWidget, QVBoxLayout, QWidget)
 
 from . import data
 from .data import CURRENCIES, HideoutDb, ItemReq, Station, format_count
-from .state import Need, State
+from .state import Need, State, sell_advice
 
 log = logging.getLogger(__name__)
 CONFIG_PATH = data.ROOT / "config.json"
@@ -642,6 +643,176 @@ class ScanStopRow(QFrame):
         super().mousePressEvent(e)
 
 
+class SearchResultRow(QFrame):
+    """One search hit: is it still needed for the hideout, and how many can you sell?"""
+
+    def __init__(self, db: HideoutDb, state: State, item_id: str, on_quest_toggle=None):
+        super().__init__()
+        self.setObjectName("hit")
+        self.setStyleSheet(f"#hit {{ background: {PANEL}; border: 1px solid #262826; }}"
+                           f"#hit * {{ background: transparent; }}")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 5, 12, 5)
+        lay.setSpacing(12)
+        ic = QLabel()
+        ic.setFixedSize(42, 42)
+        ic.setAlignment(Qt.AlignCenter)
+        ic.setStyleSheet("background: #1d2a2c; border: 1px solid #4f6c72;")
+        pm = pixmap(data.icon_path(item_id), 38)
+        if pm:
+            ic.setPixmap(pm)
+        lay.addWidget(ic)
+
+        a = sell_advice(state, db, item_id)
+        fc = lambda n: format_count(item_id, n)  # noqa: E731
+        fir_note = f" ({fc(a.needed_fir)} of them Found in Raid)" if a.needed_fir else ""
+        if a.needed == 0 and not a.maybe:
+            verdict, col = "✓ Safe to sell: no hideout upgrade you have left needs it", GREEN
+        elif a.needed == 0:
+            names = ", ".join(sorted({u.station.name for u in a.maybe}))
+            verdict, col = f"Probably safe to sell: only {names} might need it (level not known yet)", GOLD
+        elif a.spare is None:
+            known = f"you have at least {fc(a.have_fir)} (Found in Raid)" if a.have_fir is not None \
+                else "your count isn't scanned yet"
+            verdict, col = f"Keep: upgrades still need {fc(a.needed)}{fir_note}; {known}", TEXT
+        elif a.spare > 0:
+            keep = f", keep {fc(a.needed_fir)} Found in Raid ones" if a.needed_fir else ""
+            verdict, col = (f"✓ You can sell {fc(a.spare)}: you have {fc(a.have)}, upgrades need "
+                            f"{fc(a.needed)}{keep}"), GREEN
+        else:
+            verdict, col = (f"✗ Keep them all: you have {fc(a.have)}, upgrades need {fc(a.needed)}{fir_note}"), RED
+
+        text = QVBoxLayout()
+        text.setSpacing(1)
+        short = db.short_name(item_id)
+        name = db.item_name(item_id)
+        title = name + (f"  <span style='color:{DIM}'>{short}</span>" if short and short != name else "")
+        text.addWidget(_label(title, TEXT, 14))
+        v = _label(verdict, col, 13, col in (GREEN, RED))
+        v.setWordWrap(True)
+        text.addWidget(v)
+        if a.uses:
+            parts = []
+            for u in a.uses:
+                fir = f" <span style='color:{GOLD}'>FIR</span>" if u.fir else ""
+                when = {"next": "", "later": f" <span style='color:{DIM}'>(later)</span>",
+                        "unknown": f" <span style='color:{DIM}'>(if not built yet)</span>"}[u.when]
+                parts.append(f"{u.station.name} {u.level} ×{fc(u.count)}{fir}{when}")
+            ul = _label(" · ".join(parts), MUTED, 12)
+            ul.setWordWrap(True)
+            text.addWidget(ul)
+        ql = self._quest_line(a, fc, on_quest_toggle)
+        if ql:
+            text.addWidget(ql)
+        lay.addLayout(text, 1)
+
+    @staticmethod
+    def _quest_line(a, fc, on_toggle) -> QLabel | None:
+        """Quests that take it Found in Raid. Click a quest to mark it done (or not done again)."""
+        if not a.quests and not a.done_quests:
+            return None
+        links = []
+
+        def link(i, body, color=RED):
+            return f"<a href='{i}' style='color:{color}; text-decoration:none'>{body}</a>"
+
+        for i, q in enumerate(a.quests):
+            have = f"{fc(a.have_fir)}/" if a.have_fir is not None and q.kinds == 1 else ""
+            extra = []
+            if q.trader:
+                extra.append(q.trader)
+            if q.faction != "Any":
+                extra.append(f"{q.faction} only")
+            if q.kinds > 1:
+                extra.append(f"any of {q.kinds} items")
+            tail = f" <span style='color:{DIM}'>({', '.join(extra)})</span>" if extra else ""
+            links.append(link(i, f"{have}{fc(q.count)} for <b>{html.escape(q.name)}</b>{tail}"))
+        done = [link(len(a.quests) + i, f"<s>{html.escape(q.name)}</s>", DIM) for i, q in enumerate(a.done_quests)]
+        parts = []
+        if links:
+            parts.append(f"<span style='color:{RED}'><b>✗ Needed Found in Raid for quests:</b> "
+                         + " · ".join(links) + "</span>")
+        if done:
+            parts.append(f"<span style='color:{DIM}'>Done: " + " · ".join(done) + "</span>")
+        lbl = _label("<br>".join(parts), TEXT, 12)
+        lbl.setWordWrap(True)
+        lbl.setTextFormat(Qt.RichText)
+        lbl.setTextInteractionFlags(Qt.LinksAccessibleByMouse)
+        lbl.setToolTip("Click a quest once you've handed it in, so it stops counting (click again to undo).")
+        allq = list(a.quests) + list(a.done_quests)
+        if on_toggle:
+            lbl.linkActivated.connect(lambda href: on_toggle(allq[int(href)].name, int(href) < len(a.quests)))
+        return lbl
+
+
+class SearchPanel(QWidget):
+    """A search box for any item in the game, with "can I sell it?" answers under it."""
+    _icons_ready = Signal()
+
+    def __init__(self, db: HideoutDb, state: State):
+        super().__init__()
+        self.db, self.state = db, state
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        self.box = QLineEdit()
+        self.box.setPlaceholderText("🔍  Search any item: do I still need it, or can I sell it?   "
+                                    "(hideout upgrades and Found-in-Raid quest hand-ins)")
+        self.box.setClearButtonEnabled(True)
+        self.box.setStyleSheet(f"QLineEdit {{ background: {PANEL2}; border: 1px solid #3a3c3a; padding: 6px 10px; "
+                               f"font-size: 14px; }} QLineEdit:focus {{ border-color: {CYAN}; }}")
+        lay.addWidget(self.box)
+        self.area = QScrollArea()
+        self.area.setWidgetResizable(True)
+        self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.area.setMaximumHeight(330)
+        self.area.hide()
+        lay.addWidget(self.area)
+        self.timer = QTimer(self, singleShot=True, interval=150, timeout=self.refresh)
+        self.box.textChanged.connect(lambda _: self.timer.start())
+        self._icons_ready.connect(self.refresh)
+        self._fetching: set[str] = set()
+
+    def _toggle_quest(self, name: str, done: bool):
+        self.state.set_quest_done(name, done)
+        self.state.save()
+        bar = self.area.verticalScrollBar().value()
+        self.refresh()
+        self.area.verticalScrollBar().setValue(bar)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            self.box.clear()
+        super().keyPressEvent(e)
+
+    def refresh(self):
+        ids = self.db.search(self.box.text())
+        if not self.box.text().strip():
+            self.area.hide()
+            return
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 6, 0)
+        lay.setSpacing(4)
+        if not ids:
+            lay.addWidget(_label("No item with that name.", MUTED, 13))
+        for iid in ids:
+            lay.addWidget(SearchResultRow(self.db, self.state, iid, self._toggle_quest))
+        lay.addStretch(1)
+        self.area.setWidget(w)
+        self.area.show()
+        missing = [i for i in ids if not data.icon_path(i).exists() and i not in self._fetching]
+        if missing:  # icons of items the hideout never uses aren't downloaded yet
+            self._fetching.update(missing)
+            import threading
+
+            def fetch():
+                for i in missing:
+                    data.ensure_item_icon(i)
+                self._icons_ready.emit()
+            threading.Thread(target=fetch, daemon=True).start()
+
+
 class Toast(QWidget):
     """A short message over the game (needs the game in borderless/windowed mode to show)."""
 
@@ -716,6 +887,8 @@ class MainWindow(QMainWindow):
         btn.clicked.connect(self._pick_file)
         top.addWidget(btn)
         root.addLayout(top)
+        self.search = SearchPanel(db, state)
+        root.addWidget(self.search)
 
         self.tabs = QTabWidget()
         self.station_area = QScrollArea()
@@ -900,6 +1073,8 @@ class MainWindow(QMainWindow):
         self.shop_area.verticalScrollBar().setValue(hv)
         self.tabs.setTabText(1, f"SHOPPING LIST ({len(missing)})")
         self._build_scan_tab(needs, unknown, fir_only)
+        if self.search.box.text().strip():  # counts may have changed
+            self.search.refresh()
 
     def _build_scan_tab(self, needs: list[Need], unknown_level: list[Station], fir_only: bool):
         """Where to go to fill in the "?" counts of the shopping list."""

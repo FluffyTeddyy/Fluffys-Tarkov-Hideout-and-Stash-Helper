@@ -52,6 +52,11 @@ In the window:
   station counts as the level being built, since its items are already handed in. It gets an
   "Upgrading" tag, and To scan lists it under *When done upgrading*. Setting the level by hand
   clears the tag; so does a scan after it's finished.
+- **Search** (the box at the top): type any item to see whether you can sell it. It says
+  *Safe to sell* when no upgrade you haven't built needs it, how many you can spare if you have more
+  than you need, or which stations still want it. A red line lists quests that take it as a
+  **Found in Raid** hand-in (items a quest doesn't need FIR you can just buy back later).
+  Click a quest once you've finished it so it stops counting; click it again to undo.
 - Scroll the mouse wheel over any item to correct how many you have (hold Shift for ×10).
 - Right-click a station to hide it (e.g. one you don't care about).
 - **Scan a screenshot…** reads a saved screenshot instead of the live screen.
