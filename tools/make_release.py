@@ -18,11 +18,12 @@ TOP = "Tarkov-Hideout-Helper"  # folder name inside the zip
 
 INCLUDE = [
     "hideouthelper/*.py",
+    "hideouthelper/assets/*",
     "tools/*.py",
     "setup.bat", "run.bat",
     "requirements.txt", "README.md", "VERSION",
 ]
-EXCLUDE_NAMES = {"make_release.py", "publish_release.py"}  # maintainer tools, not for players
+EXCLUDE_NAMES = {"make_release.py", "publish_release.py", "make_icon.py"}  # maintainer tools, not for players
 
 
 def git_ignored(paths: list[Path]) -> set[Path]:

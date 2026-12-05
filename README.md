@@ -1,17 +1,85 @@
-# Teddy's Tarkov Hideout Helper
+<p align="center">
+  <img src="docs/images/banner.png" alt="Fluffy's Tarkov Hideout & Stash Helper: know what to keep, what to sell, and what you still need for every hideout upgrade and quest" width="100%">
+</p>
 
-Press a key in the hideout and it reads the upgrade window on screen: which station, which level,
-and how many of each required item you have. It keeps a per-station view like the game's and a
-combined **shopping list** of everything still missing.
+<p align="center">
+  <a href="https://github.com/FluffyTeddyy/Fluffys-Tarkov-Hideout-and-Stash-Helper/releases/latest"><img src="https://img.shields.io/github/v/release/FluffyTeddyy/Fluffys-Tarkov-Hideout-and-Stash-Helper?label=download&color=d9b45a&style=for-the-badge" alt="Download the latest release"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-9fd8e3?style=for-the-badge" alt="Windows 10 and 11">
+  <img src="https://img.shields.io/badge/Escape%20from%20Tarkov-PvE%20%26%20PvP-7fc97f?style=for-the-badge" alt="Escape from Tarkov PvE and PvP">
+</p>
 
-Unofficial fan tool; not affiliated with Battlestate Games.
+# Fluffy's Tarkov Hideout & Stash Helper
+
+A free **Escape from Tarkov hideout tracker and stash helper** for Windows. Open a station's upgrade
+window in the hideout, press **F9**, and it reads what you have and what you still need. Then it
+answers the questions you ask yourself every time your stash is full:
+
+- **What do I still need** for my hideout upgrades, added up across every station?
+- **Can I sell this**, or will a hideout upgrade or a quest want it later?
+- **Which quest items should I keep** because they have to be *Found in Raid* and can't be bought back?
+
+No typing in your item counts, no spreadsheets, no alt-tabbing to the wiki.
+
+<p align="center">
+  <a href="https://github.com/FluffyTeddyy/Fluffys-Tarkov-Hideout-and-Stash-Helper/releases/latest"><b>⬇ Download the latest version</b></a>
+  &nbsp;·&nbsp; <a href="#install">How to install</a> &nbsp;·&nbsp; <a href="#faq">FAQ</a>
+</p>
+
+Unofficial fan tool, not affiliated with Battlestate Games.
+
+## Features
+
+### Keep it or sell it? Search any item
+
+Type any item in the game. It tells you whether it's **safe to sell**, **how many you can spare**, or
+which hideout upgrades still need it. A red line lists **quests that need it Found in Raid**, so you
+don't sell the fabric you've been saving for Textile. Click a quest once you've handed it in and it
+stops counting.
+
+![Searching "fabric": Fleece is safe to sell for the hideout but needed Found in Raid for Textile - Part 2](docs/images/search-fabric.png)
+
+### One shopping list for the whole hideout
+
+Every item you still need, added up across all stations, minus what you already have. Switch between
+**all items** and **Found in Raid only**, include **later upgrades** too, and use a compact grid or
+detailed rows. Money (roubles, dollars, euros) is counted as well.
+
+![Shopping list grid with every item still needed for all hideout upgrades](docs/images/shopping-list.png)
+
+### Focus on the stations you're close to finishing
+
+Click station icons to see only what *those* stations need. Stations at max level are greyed out.
+
+![Shopping list narrowed to Heating and Weapon Rack](docs/images/shopping-list-stations.png)
+
+### Reads the game for you: press F9
+
+Open a station's upgrade window in the hideout and press **F9**. It reads the station, the level
+and every `have/need` count from the screen. The station bar at the bottom is read too, so it learns
+the level of stations you didn't even open. Upgrades in progress ("Upgrading") are recognised.
+
+![The in-game Security level 3 upgrade window that F9 reads](docs/images/in-game-upgrade-window.jpg)
+
+### Every station at a glance
+
+Each station's next level like in the game: items, `have/need`, Found in Raid badges, and what else it
+needs (other stations, trader loyalty, skills). Fix any count with the mouse wheel.
+
+![Stations view with each hideout station's next upgrade requirements](docs/images/stations.png)
+
+### Knows what it doesn't know
+
+The **To scan** tab lists which upgrade windows to open (as few as possible) to fill in every `?` on
+the shopping list.
+
+![To scan tab listing which upgrade windows to open next](docs/images/to-scan.png)
 
 ## Install
 
-Needs Windows 10/11 and [Python 3.12](https://www.python.org/downloads/) (3.13 works too).
+Needs Windows 10/11 and [Python 3.12](https://www.python.org/downloads/) (3.13 works too; tick
+*"Add python.exe to PATH"* in the installer).
 
-1. Download the zip from the latest
-   [release](https://github.com/FluffyTeddyy/Teddys-Tarkov-Hideout-Helper/releases/latest)
+1. Download the zip from the [latest release](https://github.com/FluffyTeddyy/Fluffys-Tarkov-Hideout-and-Stash-Helper/releases/latest)
    and unzip it anywhere.
 2. Double-click `run.bat`. The first start sets itself up: it downloads about 150 MB of packages
    into a `.venv` folder next to it (about 210 MB on disk once unused parts are trimmed).
@@ -25,7 +93,7 @@ offline) and installs a newer release first. Your progress (`state.json`), setti
 
 To uninstall, delete the folder.
 
-## Use
+## How to use
 
 1. Start `run.bat`.
 2. In Tarkov, go to the hideout, click a station and open its upgrade window
@@ -37,12 +105,19 @@ To uninstall, delete the folder.
 
 In the window:
 
+- **Search** (the box at the top): type any item to see whether you can sell it. It says
+  *Safe to sell* when no upgrade you haven't built needs it, how many you can spare if you have more
+  than you need, or which stations still want it. A red line lists quests that take it as a
+  **Found in Raid** hand-in (items a quest doesn't need FIR you can just buy back later).
+  Click a quest once you've finished it so it stops counting; click it again to undo.
 - **Stations**: the next level's items per station: `have/need`, ✓/✗, FIR badge for
   Found-in-Raid items, and what else it needs (other stations, trader loyalty, skills).
   The level picker lets you fix or set a level by hand.
 - **Shopping list**: every item still needed, added up across stations, minus what you have.
   The buttons at the top switch between **All items** and **Found in raid only**.
   Turn on **+ Later upgrades** to count every level you haven't built, not just the next one.
+  The station icons next to it narrow the list to the stations you pick (click several to combine
+  them; **All** shows every station again). Faded icons are stations at their max level.
   **List / Grid** (on the right) switches between detailed rows and compact tiles; hover a tile to
   see its full name and which stations need it.
 - **To scan**: which upgrade windows to open (as few as possible) so every "?" on the shopping list
@@ -52,24 +127,42 @@ In the window:
   station counts as the level being built, since its items are already handed in. It gets an
   "Upgrading" tag, and To scan lists it under *When done upgrading*. Setting the level by hand
   clears the tag; so does a scan after it's finished.
-- **Search** (the box at the top): type any item to see whether you can sell it. It says
-  *Safe to sell* when no upgrade you haven't built needs it, how many you can spare if you have more
-  than you need, or which stations still want it. A red line lists quests that take it as a
-  **Found in Raid** hand-in (items a quest doesn't need FIR you can just buy back later).
-  Click a quest once you've finished it so it stops counting; click it again to undo.
 - Scroll the mouse wheel over any item to correct how many you have (hold Shift for ×10).
 - Right-click a station to hide it (e.g. one you don't care about).
 - **Scan a screenshot…** reads a saved screenshot instead of the live screen.
 
+## FAQ
+
+**Can I get banned for this?**
+It never touches the game. It takes a screenshot (like a screen recorder or Discord does) and reads
+it with the text recognition built into Windows. It doesn't read game memory, inject anything, or
+press keys for you. Still, it's an unofficial tool: use it at your own risk.
+
+**Does it work in PvP?**
+Yes. It uses the PvE requirement lists by default; set `"mode": "regular"` in `config.json` for PvP.
+
+**Which resolutions work?**
+Tested at 1920×1080, 1920×1200, 2560×1440 and 3840×2160. The game has to be in English.
+
+**Does it track quests?**
+It lists quests that need an item handed in *Found in Raid*, so you know what not to sell. It can't
+see which quests you've finished, so click a quest in the search results once it's done.
+
+**Where does the data come from?**
+Hideout, item and quest data come from [tarkov.dev](https://tarkov.dev), refreshed at most twice a
+day and cached in `data/`, so it still works offline. Nothing about you is sent anywhere.
+
+**The game counts look wrong. What now?**
+Scroll the mouse wheel over the item to fix the count. The last screen it read is saved as
+`data/last_scan.jpg`, which helps if you want to report a misread in the
+[issues](https://github.com/FluffyTeddyy/Fluffys-Tarkov-Hideout-and-Stash-Helper/issues).
+
 ## Notes
 
-- The requirement lists come from [tarkov.dev](https://tarkov.dev) (PvE data; set `"mode": "regular"`
-  in `config.json` for PvP). The data is refreshed at most twice a day and cached in `data/`, so it
-  still works offline.
-- The screen is only *read* (a screenshot plus Windows' built-in OCR). Nothing touches the game.
 - Change the key in `config.json` (`"hotkey": "F9"`, e.g. `"ctrl+F9"`), then restart.
-- Your progress is in `state.json`. The last screen it read is saved as `data/last_scan.jpg`,
-  which is handy if a count was misread.
+- Your progress is in `state.json` next to `run.bat`.
+- Item, station and quest data: [tarkov.dev](https://tarkov.dev). Escape from Tarkov and its
+  artwork belong to Battlestate Games.
 
 ## Tests
 

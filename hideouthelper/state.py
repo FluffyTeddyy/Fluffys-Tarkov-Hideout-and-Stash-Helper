@@ -129,13 +129,16 @@ class State:
         self.have[req.key] = {"count": max(0, int(n)), "at": time.time()}
 
     # ----- the shopping list -----
-    def needs(self, db: HideoutDb, all_levels: bool = False) -> list[Need]:
+    def needs(self, db: HideoutDb, all_levels: bool = False, only: set[str] | None = None) -> list[Need]:
         """Everything still to collect for the next level of each station you track (or for every
-        level you haven't built yet). Stations with an unknown level are left out."""
+        level you haven't built yet). Stations with an unknown level are left out. With only, just
+        those stations count (the shopping list's station filter)."""
         out: dict[str, Need] = {}
         for st in db.ordered():
             cur = self.level_of(st)
             if cur is None or st.id in self.hidden or cur >= st.max_level:
+                continue
+            if only is not None and st.id not in only:
                 continue
             last = st.max_level if all_levels else cur + 1
             for n in range(cur + 1, last + 1):

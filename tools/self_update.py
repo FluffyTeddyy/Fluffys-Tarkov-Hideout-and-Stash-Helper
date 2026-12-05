@@ -27,7 +27,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-REPO = "FluffyTeddyy/Teddys-Tarkov-Hideout-Helper"
+REPO = "FluffyTeddyy/Fluffys-Tarkov-Hideout-and-Stash-Helper"  # was Teddys-Tarkov-Hideout-Helper (GitHub redirects)
 VERSION_FILE = ROOT / "VERSION"
 MANIFEST = ROOT / "MANIFEST.txt"   # the files the installed version shipped (written by make_release)
 HEADERS = {"User-Agent": "tarkov-hideout-helper-updater", "Accept": "application/vnd.github+json"}

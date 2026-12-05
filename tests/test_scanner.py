@@ -198,3 +198,14 @@ def test_upgrading_counts_as_the_new_level(db, tmp_path):
     waiting = st.after_upgrade(needs)
     if sec.level(4):
         assert [s.station.name for s in waiting] == ["Security"] and waiting[0].level == 4
+
+
+def test_shopping_list_for_chosen_stations_only(db, tmp_path):
+    st = State(tmp_path / "s.json")
+    sec, vents = db.by_name("Security"), db.by_name("Vents")
+    st.set_level(sec, 2)
+    st.set_level(vents, 2)
+    wires = next(q for q in sec.level(3).items if q.count == 10)
+    need = {n.key: n for n in st.needs(db, only={sec.id})}[wires.key]
+    assert need.total == 10 and [u[0].name for u in need.uses] == ["Security"]
+    assert all(u[0].id == vents.id for n in st.needs(db, only={vents.id}) for u in n.uses)

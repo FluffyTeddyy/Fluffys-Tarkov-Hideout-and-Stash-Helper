@@ -33,6 +33,7 @@ DEFAULT_CONFIG = {
     "show_hidden": False,
     "shopping_filter": "all",  # "all" or "fir" (Found in Raid items only)
     "shopping_view": "list",   # "list" or "grid"
+    "shopping_stations": [],   # station ids the shopping list is narrowed to (empty = all)
     "toast": True,          # small message over the game after each scan
     "sound": True,
 }
@@ -56,6 +57,9 @@ QPushButton {{ background: {PANEL2}; border: 1px solid #3a3c3a; padding: 5px 12p
 QPushButton:hover {{ border-color: {CYAN}; }}
 QPushButton#filter {{ padding: 6px 16px; color: {MUTED}; }}
 QPushButton#filter:checked {{ background: #22383c; border-color: {CYAN}; color: {TEXT}; }}
+QPushButton#stfilter {{ padding: 2px; min-width: 0; }}
+QPushButton#stfilter:checked {{ background: #22383c; border-color: {CYAN}; }}
+QPushButton#stfilter[maxed="true"] {{ background: transparent; border-color: #232523; }}
 QCheckBox {{ color: {MUTED}; spacing: 6px; }}
 QToolTip {{ background: #222; color: {TEXT}; border: 1px solid #555; }}
 QScrollBar:vertical {{ background: {BG}; width: 10px; }}
@@ -98,6 +102,16 @@ def fmt_time(sec: int) -> str:
 
 # ---------- pixmaps ----------
 _pix_cache: dict[tuple[str, int], QPixmap] = {}
+
+
+def _faded(pm: QPixmap, opacity: float) -> QPixmap:
+    out = QPixmap(pm.size())
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setOpacity(opacity)
+    p.drawPixmap(0, 0, pm)
+    p.end()
+    return out
 
 
 def pixmap(path: Path | None, size: int) -> QPixmap | None:
@@ -186,6 +200,20 @@ class IconFetcher(QObject):
 
 
 # ---------- widgets ----------
+class WrapStrip(QWidget):
+    """Holds a FlowLayout and grows to as many rows as it wraps onto (box layouts don't ask)."""
+
+    def fit(self):
+        if self.layout():
+            h = self.layout().heightForWidth(max(1, self.width()))
+            if h != self.minimumHeight():
+                self.setMinimumHeight(h)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.fit()
+
+
 class FlowLayout(QLayout):
     """Lays widgets out left to right and wraps onto the next line when out of room."""
 
@@ -296,7 +324,8 @@ class ItemTile(QFrame):
         mark = f"<span style='color:{CYAN}'>✓</span>" if ok else (
             f"<span style='color:{RED}'>✗</span>" if short else "")
         money = req.item_id in CURRENCIES and not compact
-        fmt = short_count if compact else format_count
+        # millions don't fit under a tile written out in full: 1.2M
+        fmt = short_count if compact or (req.item_id in CURRENCIES and need >= 1_000_000) else format_count
         h_short = "?" if have is None else fmt(req.item_id, have)
         if have is None and bound is not None:
             kind, n = bound
@@ -856,7 +885,7 @@ class MainWindow(QMainWindow):
             ver = (data.ROOT / "VERSION").read_text(encoding="utf-8").strip()
         except OSError:
             ver = ""
-        self.setWindowTitle(f"Tarkov Hideout Helper {ver}".strip())
+        self.setWindowTitle(f"Fluffy's Tarkov Hideout & Stash Helper {ver}".strip())
         self.resize(1120, 860)
         if cfg.get("always_on_top"):
             self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
@@ -926,7 +955,13 @@ class MainWindow(QMainWindow):
         self.later.setChecked(bool(cfg.get("show_later_levels")))
         self.later.toggled.connect(lambda v: self._set_cfg("show_later_levels", v))
         bar.addWidget(self.later)
-        bar.addStretch(1)
+        bar.addSpacing(14)
+        # one toggle per station: narrow the list to the ones you're close to finishing
+        self.st_filter = WrapStrip()
+        self.st_flow = FlowLayout(3)
+        self.st_filter.setLayout(self.st_flow)
+        bar.addWidget(self.st_filter, 1)
+        bar.addSpacing(14)
         self.view_group = QButtonGroup(self)
         self.view_buttons = {}
         for key, text, tip in (("list", "☰ LIST", "One row per item with the stations that need it"),
@@ -941,6 +976,9 @@ class MainWindow(QMainWindow):
             bar.addWidget(b)
             b.clicked.connect(lambda _=False, k=key: self._set_cfg("shopping_view", k))
         bar.addSpacing(8)
+        for i in range(bar.count()):  # the station strip may wrap: keep the buttons at the top
+            if bar.itemAt(i).widget():
+                bar.setAlignment(bar.itemAt(i).widget(), Qt.AlignTop)
         st_lay.addLayout(bar)
         st_lay.addWidget(self.shop_area, 1)
         self.scan_area = QScrollArea()
@@ -979,6 +1017,80 @@ class MainWindow(QMainWindow):
                "The station bar at the bottom is read too.")
         self.status.setText(msg + (f"<br>{extra}" if extra else ""))
 
+    # ----- shopping list station filter -----
+    def _shop_stations(self) -> set[str] | None:
+        """The stations the shopping list is narrowed to, or None for all of them."""
+        sel = {sid for sid in self.cfg.get("shopping_stations") or [] if sid in self.db.stations}
+        sel = {sid for sid in sel if not self._maxed(self.db.stations[sid]) and sid not in self.state.hidden}
+        return sel or None
+
+    def _maxed(self, st: Station) -> bool:
+        cur = self.state.level_of(st)
+        return cur is not None and cur >= st.max_level
+
+    def _toggle_shop_station(self, sid: str | None):
+        sel = self._shop_stations() or set()
+        if sid is None:
+            sel = set()
+        else:
+            sel ^= {sid}
+        self._set_cfg("shopping_stations", sorted(sel))
+
+    def _build_station_filter(self, sel: set[str] | None):
+        flow = self.st_flow
+        while (old := flow.takeAt(0)) is not None:
+            if old.widget():
+                old.widget().hide()
+                old.widget().deleteLater()
+        allb = QPushButton("ALL")
+        allb.setObjectName("filter")
+        allb.setCheckable(True)
+        allb.setChecked(sel is None)
+        allb.setFixedHeight(32)
+        allb.setStyleSheet("padding: 0 10px;")
+        allb.setCursor(Qt.PointingHandCursor)
+        allb.setToolTip("Show what every station needs")
+        allb.clicked.connect(lambda: self._toggle_shop_station(None))
+        flow.addWidget(allb)
+        show_hidden = self.cfg.get("show_hidden")
+        for st in self.db.ordered():
+            if st.id in self.state.hidden and not show_hidden:
+                continue
+            maxed, cur = self._maxed(st), self.state.level_of(st)
+            b = QPushButton()
+            b.setObjectName("stfilter")
+            b.setFixedSize(32, 32)
+            pm = pixmap(data.station_icon_path(st), 22)
+            if pm:
+                if maxed:
+                    pm = _faded(pm, 0.22)
+                b.setIcon(QIcon(pm))
+                b.setIconSize(QSize(22, 22))
+            else:
+                b.setText(st.name[:2])
+            if maxed:
+                b.setProperty("maxed", True)
+                done = ("Upgrading to its max level: nothing left to collect" if st.id in self.state.upgrading
+                        else "Max upgrade reached")
+                b.setToolTip(f"<b>{html.escape(st.name)}</b><br>{done}")
+            else:
+                b.setCheckable(True)
+                b.setChecked(sel is not None and st.id in sel)
+                b.setCursor(Qt.PointingHandCursor)
+                if st.id in self.state.hidden:
+                    lvl = "hidden"
+                elif cur is None:
+                    lvl = "level not known yet: scan it first"
+                elif cur == 0:
+                    lvl = "not built yet"
+                else:
+                    lvl = f"level {cur} of {st.max_level}"
+                b.setToolTip(f"<b>{html.escape(st.name)}</b> ({lvl})<br>"
+                             "Click to show only what this station needs; click more stations to add them.")
+                b.clicked.connect(lambda _=False, sid=st.id: self._toggle_shop_station(sid))
+            flow.addWidget(b)
+        self.st_filter.fit()
+
     # ----- building the lists -----
     def rebuild(self):
         sv = self.station_area.verticalScrollBar().value()
@@ -1014,8 +1126,12 @@ class MainWindow(QMainWindow):
         sl = QVBoxLayout(sw)
         sl.setContentsMargins(0, 6, 6, 6)
         sl.setSpacing(5)
-        all_needs = self.state.needs(self.db, bool(self.cfg.get("show_later_levels")))
+        later_lv = bool(self.cfg.get("show_later_levels"))
         fir_only = self.cfg.get("shopping_filter") == "fir"
+        sel = self._shop_stations()
+        self._build_station_filter(sel)
+        every_need = self.state.needs(self.db, later_lv)
+        all_needs = self.state.needs(self.db, later_lv, sel) if sel else every_need
         needs = [n for n in all_needs if n.fir] if fir_only else all_needs
         known = [s for s in sts if self.state.level_of(s) is not None and s.id not in self.state.hidden]
         unknown = [s for s in sts if self.state.level_of(s) is None and s.id not in self.state.hidden]
@@ -1028,9 +1144,14 @@ class MainWindow(QMainWindow):
         self.filter_buttons["fir"].setText(f"FOUND IN RAID ONLY ({n_missing(n for n in all_needs if n.fir)})")
         self.filter_buttons["fir" if fir_only else "all"].setChecked(True)
 
+        if sel:
+            names = sorted(self.db.stations[s].name for s in sel)
+            whose = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+            whose = f"<b style='color:{TEXT}'>{html.escape(whose)}</b>"
+        else:
+            whose = f"{len(known)} stations"
         summary = (f"<b>{len(missing)}</b> different {'Found-in-Raid ' if fir_only else ''}items still needed for "
-                   f"{'all remaining levels' if self.cfg.get('show_later_levels') else 'the next level'} of "
-                   f"{len(known)} stations.")
+                   f"{'all remaining levels' if later_lv else 'the next level'} of {whose}.")
         if unknown:
             summary += (f"<br><span style='color:{DIM}'>Level not known yet (not counted): "
                         + ", ".join(s.name for s in unknown) + "</span>")
@@ -1072,7 +1193,8 @@ class MainWindow(QMainWindow):
         self.shop_area.setWidget(sw)
         self.shop_area.verticalScrollBar().setValue(hv)
         self.tabs.setTabText(1, f"SHOPPING LIST ({len(missing)})")
-        self._build_scan_tab(needs, unknown, fir_only)
+        # To scan always covers every station (the station filter is for the shopping list)
+        self._build_scan_tab([n for n in every_need if n.fir] if fir_only else every_need, unknown, fir_only)
         if self.search.box.text().strip():  # counts may have changed
             self.search.refresh()
 
@@ -1230,7 +1352,14 @@ def main() -> int:
                         handlers=[logging.FileHandler(data.ROOT / "hideouthelper.log", encoding="utf-8"),
                                   logging.StreamHandler()])
     cfg = load_config()
+    if sys.platform == "win32":  # own taskbar entry and icon, instead of Python's
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("FluffyTeddyy.TarkovHideoutHelper")
+        except (AttributeError, OSError):
+            pass
     app = QApplication(sys.argv)
+    app.setWindowIcon(QIcon(str(Path(__file__).resolve().parent / "assets" / "icon.ico")))
     app.setStyleSheet(STYLE)
     app.setFont(QFont(FONT, 10))
 
