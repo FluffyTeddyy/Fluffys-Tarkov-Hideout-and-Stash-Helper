@@ -1,11 +1,17 @@
-"""Publish a new version: everyone's helper installs it the next time they start run.bat.
+"""Publish a new version: everyone's helper installs it the next time they start it
+(run.bat for the Python edition, HideoutHelper.exe for the exe edition).
 
-    python -m tools.publish_release "What changed"            # 1.2.3 -> 1.2.4
-    python -m tools.publish_release "What changed" --minor    # 1.2.3 -> 1.3.0
-    python -m tools.publish_release "What changed" --version 2.0.0
+    .venv\\Scripts\\python -m tools.publish_release "What changed"            # 1.2.3 -> 1.2.4
+    .venv\\Scripts\\python -m tools.publish_release "What changed" --minor    # 1.2.3 -> 1.3.0
+    .venv\\Scripts\\python -m tools.publish_release "What changed" --version 2.0.0
 
-Bumps VERSION, builds the release zip (make_release), commits and pushes everything to GitHub,
-and creates a GitHub release with the zip attached. Needs Git and the GitHub CLI, signed in.
+Bumps VERSION, builds both zips (make_release: Python edition, build_exe: exe edition), commits
+and pushes everything to GitHub, and creates a GitHub release with both zips attached.
+Run it with the .venv's Python: the exe is built from its packages. Needs Git and the GitHub CLI,
+signed in. --no-exe leaves the exe zip out (exe players then stay on their version).
+
+The Python zip is uploaded first, on its own: run.bat updaters from before 1.3.0 install the
+release's first .zip, so it has to stay the first one.
 """
 from __future__ import annotations
 
@@ -41,6 +47,16 @@ def run(*args: str) -> None:
         sys.exit(f"failed: {' '.join(args[1:])}")
 
 
+def check_asset_order(tag: str, first: str) -> None:
+    """Older run.bat updaters take the release's first .zip: make sure that's the Python one."""
+    r = subprocess.run([GH, "api", f"repos/{{owner}}/{{repo}}/releases/tags/{tag}", "--jq", ".assets[].name"],
+                       cwd=ROOT, capture_output=True, text=True)
+    names = [n for n in r.stdout.split() if n.lower().endswith(".zip")]
+    if names and names[0] != first:
+        print(f"WARNING: the first zip of {tag} is {names[0]}, not {first}. run.bat installs from before 1.3.0 "
+              "can't update until the exe zip is deleted from the release and uploaded again.", flush=True)
+
+
 def bumped(current: str, minor: bool) -> str:
     major, mi, patch = (list(map(int, current.split("."))) + [0, 0, 0])[:3]
     return f"{major}.{mi + 1}.0" if minor else f"{major}.{mi}.{patch + 1}"
@@ -51,6 +67,7 @@ def main() -> int:
     ap.add_argument("notes", help="what changed (shown when people update)")
     ap.add_argument("--minor", action="store_true", help="bigger update: 1.2.3 -> 1.3.0")
     ap.add_argument("--version", help="set the version yourself, e.g. 2.0.0")
+    ap.add_argument("--no-exe", action="store_true", help="don't build or attach the exe zip")
     args = ap.parse_args()
 
     current = VERSION_FILE.read_text(encoding="utf-8").strip()
@@ -59,18 +76,23 @@ def main() -> int:
     print(f"Version {current} -> {new}", flush=True)
 
     sys.path.insert(0, str(ROOT))
-    from tools import make_release
+    from tools import build_exe, make_release
     try:
         zip_path = make_release.build()
-    except SystemExit:
+        exe_zip = None if args.no_exe else build_exe.build()
+    except BaseException:
         VERSION_FILE.write_text(current + "\n", encoding="utf-8")
         raise
 
     run(GIT, "add", "-A")
     run(GIT, "commit", "-m", f"v{new}: {args.notes}", "-m", "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>")
     run(GIT, "push")
+    # The Python zip goes up first and on its own: see the notes at the top.
     run(GH, "release", "create", f"v{new}", str(zip_path), "--title", f"v{new}", "--notes", args.notes)
-    print(f"\nPublished v{new}. Everyone gets it the next time they start run.bat.", flush=True)
+    if exe_zip:
+        run(GH, "release", "upload", f"v{new}", str(exe_zip))
+        check_asset_order(f"v{new}", zip_path.name)
+    print(f"\nPublished v{new}. Everyone gets it the next time they start the helper.", flush=True)
     return 0
 
 

@@ -67,6 +67,13 @@ QScrollBar::handle:vertical {{ background: #333; min-height: 30px; }}
 """
 
 
+def _version() -> str:
+    try:
+        return (data.ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
 def load_config() -> dict:
     cfg = dict(DEFAULT_CONFIG)
     if CONFIG_PATH.exists():
@@ -881,11 +888,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.cfg, self.db, self.state = cfg, db, state
         self.highlight: str | None = None
-        try:
-            ver = (data.ROOT / "VERSION").read_text(encoding="utf-8").strip()
-        except OSError:
-            ver = ""
-        self.setWindowTitle(f"Fluffy's Tarkov Hideout & Stash Helper {ver}".strip())
+        self.setWindowTitle(f"Fluffy's Tarkov Hideout & Stash Helper {_version()}".strip())
         self.resize(1120, 860)
         if cfg.get("always_on_top"):
             self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
@@ -1348,9 +1351,11 @@ class MainWindow(QMainWindow):
 
 
 def main() -> int:
+    handlers: list[logging.Handler] = [logging.FileHandler(data.ROOT / "hideouthelper.log", encoding="utf-8")]
+    if sys.stderr is not None:  # the exe edition has no console
+        handlers.append(logging.StreamHandler())
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-                        handlers=[logging.FileHandler(data.ROOT / "hideouthelper.log", encoding="utf-8"),
-                                  logging.StreamHandler()])
+                        handlers=handlers)
     cfg = load_config()
     if sys.platform == "win32":  # own taskbar entry and icon, instead of Python's
         try:
@@ -1362,6 +1367,12 @@ def main() -> int:
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().parent / "assets" / "icon.ico")))
     app.setStyleSheet(STYLE)
     app.setFont(QFont(FONT, 10))
+
+    if data.FROZEN:  # exe edition: update itself (the Python edition's run.bat does that before starting)
+        from . import exe_update
+        exe_update.clean_up()
+        if exe_update.run_update_ui(cfg, _version()):
+            return 0
 
     problems = data.refresh_data(cfg.get("mode", "pve"))
     if problems:

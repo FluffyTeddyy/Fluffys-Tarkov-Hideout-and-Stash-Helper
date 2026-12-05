@@ -59,8 +59,15 @@ def enabled() -> bool:
         return True
 
 
+# A release carries two zips (tools/make_release.py): this Python edition, and the exe edition
+# (HideoutHelper.exe, updated by hideouthelper/exe_update.py). Before 1.3.0 there was only one zip,
+# and those older updaters take the first .zip of the release, so the Python zip is uploaded first.
+EXE_ZIP_SUFFIX = "-windows.zip"
+
+
 def latest(repo_name: str = REPO) -> dict | None:
-    """The newest published release: {"version", "zip_url", "notes"}, or None."""
+    """The newest published release: {"version", "zip_url" (Python edition), "exe_zip_url",
+    "exe_zip_size", "notes"}, or None. A url is "" when the release lacks that zip."""
     url = f"https://api.github.com/repos/{repo_name}/releases/latest"
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=HEADERS), timeout=TIMEOUT) as r:
@@ -69,10 +76,15 @@ def latest(repo_name: str = REPO) -> dict | None:
         if e.code == 404:  # no release published yet
             return None
         raise
-    assets = [a for a in rel.get("assets", []) if a.get("name", "").lower().endswith(".zip")]
-    if not assets:
+    zips = [a for a in rel.get("assets", []) if a.get("name", "").lower().endswith(".zip")]
+    exe = [a for a in zips if a["name"].lower().endswith(EXE_ZIP_SUFFIX)]
+    src = [a for a in zips if a not in exe]
+    if not zips:
         return None
-    return {"version": rel.get("tag_name", ""), "zip_url": assets[0]["browser_download_url"],
+    return {"version": rel.get("tag_name", ""),
+            "zip_url": src[0]["browser_download_url"] if src else "",
+            "exe_zip_url": exe[0]["browser_download_url"] if exe else "",
+            "exe_zip_size": int(exe[0].get("size") or 0) if exe else 0,
             "notes": (rel.get("body") or "").strip()}
 
 
@@ -147,7 +159,7 @@ def main() -> int:
     except (urllib.error.URLError, OSError, ValueError) as e:
         print(f"(Couldn't check for updates: {getattr(e, 'reason', e)}. Starting as is.)", flush=True)
         return 0
-    if not rel or parse(rel["version"]) <= parse(mine):
+    if not rel or not rel["zip_url"] or parse(rel["version"]) <= parse(mine):
         print(f"Hideout Helper {mine} is up to date.", flush=True)
         return 0
     print(f"A new version of the Hideout Helper is out: {rel['version']} (you have {mine}).", flush=True)

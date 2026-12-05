@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import re
 import logging
+import sys
 import time
 import urllib.request
 from dataclasses import dataclass, field
@@ -18,7 +19,10 @@ import numpy as np
 
 log = logging.getLogger(__name__)
 
-ROOT = Path(__file__).resolve().parent.parent
+# Where config.json, state.json, VERSION and data/ live: the project folder, or next to
+# HideoutHelper.exe in the exe edition (never inside its _internal folder).
+FROZEN = bool(getattr(sys, "frozen", False))
+ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
 CACHE_DIR = DATA_DIR / "cache"
 ICON_DIR = DATA_DIR / "icons"

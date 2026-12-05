@@ -10,3 +10,4 @@ config.json
 dist/
 MANIFEST.txt
 *.lnk
+build/

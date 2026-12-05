@@ -17,8 +17,9 @@ def test_update_keeps_progress_and_replaces_code(tmp_path):
     top = make_release.TOP
     assert f"{top}/hideouthelper/app.py" in names and f"{top}/MANIFEST.txt" in names
     assert f"{top}/tools/self_update.py" in names and f"{top}/tools/slim.py" in names
-    assert not any("/tests/" in n or n.endswith(("make_release.py", "publish_release.py", "state.json",
-                                                  "config.json")) for n in names)
+    assert not any("/tests/" in n or n.endswith(("make_release.py", "publish_release.py", "build_exe.py",
+                                                  "state.json", "config.json")) for n in names)
+    assert v1.name.endswith("-Python.zip")  # self_update and exe_update tell the two zips apart by name
 
     app = _install_fresh(v1, tmp_path / "user")
     (app / "state.json").write_text('{"levels": {"x": 2}}', encoding="utf-8")

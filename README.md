@@ -76,26 +76,47 @@ the shopping list.
 
 ## Install
 
-Needs Windows 10/11 and [Python 3.12](https://www.python.org/downloads/) (3.13 works too; tick
-*"Add python.exe to PATH"* in the installer).
+Needs Windows 10 or 11. Nothing else to install.
 
-1. Download the zip from the [latest release](https://github.com/FluffyTeddyy/Fluffys-Tarkov-Hideout-and-Stash-Helper/releases/latest)
+1. Download **`Tarkov-Hideout-Helper-<version>-Windows.zip`** from the
+   [latest release](https://github.com/FluffyTeddyy/Fluffys-Tarkov-Hideout-and-Stash-Helper/releases/latest)
+   (about 70 MB).
+2. Unzip it anywhere you like, for example your Documents folder. Don't run it from inside the
+   zip.
+3. Open the `Tarkov-Hideout-Helper` folder and double-click **`HideoutHelper.exe`**.
+
+The first time, Windows may say *"Windows protected your PC"* because the app isn't signed (signing
+costs money every year). Click **More info**, then **Run anyway**. It only asks once.
+
+Keep the `_internal` folder next to the exe; the app needs it. Your progress (`state.json`),
+settings (`config.json`) and the downloaded tarkov.dev data (`data/`) are saved in the same folder.
+
+**Updates are automatic**: each start checks GitHub (about a second, skipped when offline). When a
+new version is out, a small window shows what changed while it downloads, and the helper restarts
+on the new version. Your progress, settings and data are never touched. To turn it off, add
+`"check_for_app_updates": false` to `config.json`.
+
+To uninstall, delete the folder.
+
+### Alternative: run it with Python
+
+If you'd rather run the source code, or the exe doesn't work for you: install
+[Python 3.12](https://www.python.org/downloads/) (3.13 works too; tick *"Add python.exe to PATH"*
+in the installer), then:
+
+1. Download **`Tarkov-Hideout-Helper-<version>-Python.zip`** from the
+   [latest release](https://github.com/FluffyTeddyy/Fluffys-Tarkov-Hideout-and-Stash-Helper/releases/latest)
    and unzip it anywhere.
 2. Double-click `run.bat`. The first start sets itself up: it downloads about 150 MB of packages
    into a `.venv` folder next to it (about 210 MB on disk once unused parts are trimmed).
    After that it starts right away.
 
-**Updates are automatic**: each start of `run.bat` checks GitHub (about a second, skipped when
-offline) and installs a newer release first. Your progress (`state.json`), settings
-(`config.json`) and downloaded data are never touched. To turn it off, add
-`"check_for_app_updates": false` to `config.json`. (A `git clone` doesn't update itself; use
+`run.bat` updates itself the same way on every start. (A `git clone` doesn't update itself; use
 `git pull`.)
-
-To uninstall, delete the folder.
 
 ## How to use
 
-1. Start `run.bat`.
+1. Start `HideoutHelper.exe` (or `run.bat` in the Python edition).
 2. In Tarkov, go to the hideout, click a station and open its upgrade window
    ("LEVEL 03 UPGRADE REQUIREMENTS").
 3. Press **F9**. You hear a beep. If the game runs borderless/windowed, a short note also shows
@@ -138,6 +159,12 @@ It never touches the game. It takes a screenshot (like a screen recorder or Disc
 it with the text recognition built into Windows. It doesn't read game memory, inject anything, or
 press keys for you. Still, it's an unofficial tool: use it at your own risk.
 
+**My antivirus or Windows warns about `HideoutHelper.exe`. Is it safe?**
+The exe is built from the Python code in this repository with PyInstaller, and isn't signed.
+Unsigned new apps get the "Windows protected your PC" screen, and PyInstaller apps are sometimes
+flagged by mistake. If you'd rather not trust the exe, use the Python edition: it runs the same code
+straight from the source files.
+
 **Does it work in PvP?**
 Yes. It uses the PvE requirement lists by default; set `"mode": "regular"` in `config.json` for PvP.
 
@@ -160,7 +187,7 @@ Scroll the mouse wheel over the item to fix the count. The last screen it read i
 ## Notes
 
 - Change the key in `config.json` (`"hotkey": "F9"`, e.g. `"ctrl+F9"`), then restart.
-- Your progress is in `state.json` next to `run.bat`.
+- Your progress is in `state.json` next to `HideoutHelper.exe` (or `run.bat`).
 - Item, station and quest data: [tarkov.dev](https://tarkov.dev). Escape from Tarkov and its
   artwork belong to Battlestate Games.
 
@@ -171,5 +198,7 @@ Scroll the mouse wheel over the item to fix the count. The last screen it read i
 .venv\Scripts\python -m pytest tests
 ```
 
-New versions are published with `python -m tools.publish_release "what changed"` (bumps
-`VERSION`, builds the zip, pushes, and creates the GitHub release that everyone's `run.bat` picks up).
+New versions are published with `.venv\Scripts\python -m tools.publish_release "what changed"`
+(bumps `VERSION`, builds the Python zip and the exe zip, pushes, and creates the GitHub release that
+everyone's `HideoutHelper.exe` and `run.bat` pick up). `.venv\Scripts\python -m tools.build_exe`
+builds just the exe edition into `dist/`.

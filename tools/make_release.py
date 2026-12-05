@@ -1,6 +1,8 @@
-"""Build the release zip that goes on GitHub (maintainer tool; tools.publish_release runs it).
+"""Build the Python edition's release zip (maintainer tool; tools.publish_release runs it).
 
-    python -m tools.make_release        # -> dist/Tarkov-Hideout-Helper-<version>.zip
+    python -m tools.make_release        # -> dist/Tarkov-Hideout-Helper-<version>-Python.zip
+
+A release also carries the exe edition's zip, built by tools/build_exe.py.
 
 Left out: .venv and the downloaded data (setup.bat and the app fetch those), the tests and their
 screenshots (players don't need them), your config.json / state.json, and every file git ignores.
@@ -15,6 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TOP = "Tarkov-Hideout-Helper"  # folder name inside the zip
+ZIP_SUFFIX = "-Python.zip"     # the exe edition's zip ends in -Windows.zip (tools/build_exe.py)
 
 INCLUDE = [
     "hideouthelper/*.py",
@@ -23,7 +26,7 @@ INCLUDE = [
     "setup.bat", "run.bat",
     "requirements.txt", "README.md", "VERSION",
 ]
-EXCLUDE_NAMES = {"make_release.py", "publish_release.py", "make_icon.py"}  # maintainer tools, not for players
+EXCLUDE_NAMES = {"make_release.py", "publish_release.py", "make_icon.py", "build_exe.py"}  # maintainer tools, not for players
 
 
 def git_ignored(paths: list[Path]) -> set[Path]:
@@ -56,7 +59,7 @@ def build(out_dir: Path | None = None) -> Path:
     version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     dist = out_dir or ROOT / "dist"
     dist.mkdir(parents=True, exist_ok=True)
-    out = dist / f"Tarkov-Hideout-Helper-{version}.zip"
+    out = dist / f"{TOP}-{version}{ZIP_SUFFIX}"
     rels = [p.relative_to(ROOT).as_posix() for p in picked]
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for p, rel in zip(picked, rels):
