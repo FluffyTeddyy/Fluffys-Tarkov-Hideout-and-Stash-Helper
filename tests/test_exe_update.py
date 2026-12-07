@@ -112,3 +112,47 @@ def test_latest_tells_the_two_zips_apart(monkeypatch):
     rel["assets"] = rel["assets"][:1]  # a release without the exe zip
     got = self_update.latest()
     assert got["zip_url"] == base + "py" and got["exe_zip_url"] == ""
+
+
+def _failing_finish(tmp_path, monkeypatch, old_version: str, answers: list[int]):
+    """finish_update where swap fails until the player stops clicking Retry; returns what it started."""
+    app = _fake_app(tmp_path / "app", old_version, "old")
+    new = _fake_app(tmp_path / "new", "1.3.0", "new")
+    monkeypatch.setattr(exe_update, "app_dir", lambda: new)
+    monkeypatch.setattr(exe_update, "_wait_for_exit", lambda pid: None)
+    swaps, started = [], []
+
+    def busy_swap(new_dir, exe):
+        swaps.append(exe)
+        raise PermissionError("in use")
+    monkeypatch.setattr(exe_update, "swap", busy_swap)
+    monkeypatch.setattr(exe_update, "_message", lambda text, flags: answers.pop(0))
+    monkeypatch.setattr(exe_update, "_start", lambda exe, args, target: started.append(args))
+    code = exe_update.finish_update([str(app / exe_update.EXE_NAME), "1"])
+    return code, swaps, started
+
+
+def test_failed_install_can_be_retried_and_restarts_without_updating(tmp_path, monkeypatch):
+    code, swaps, started = _failing_finish(tmp_path, monkeypatch, "1.3.0", [exe_update.IDRETRY, 2])
+    assert code == 1 and len(swaps) == 2  # tried, Retry, tried again, Cancel
+    assert started == [[exe_update.SKIP_FLAG]]  # so it doesn't download the same update again at once
+
+
+def test_failed_install_doesnt_restart_versions_that_would_loop(tmp_path, monkeypatch):
+    code, swaps, started = _failing_finish(tmp_path, monkeypatch, "1.2.0", [2])
+    assert code == 1 and started == []  # 1.2.0 doesn't know --skip-update
+
+
+def test_repair_and_clean_up_keep_the_only_copy(tmp_path):
+    app = _fake_app(tmp_path / "app", "1.2.0", "old")
+    (app / "_internal").rename(app / "_internal.old")  # a rollback that couldn't put it back
+    assert exe_update.leftovers(app) == []  # never deleted as a leftover
+    exe_update._repair(app / exe_update.EXE_NAME)
+    assert (app / "_internal" / "lib.dll").read_text(encoding="utf-8") == "lib old"
+
+
+def test_update_waits_for_the_last_clean_up(tmp_path):
+    (tmp_path / exe_update.UPDATE_DIR).mkdir()
+    t = exe_update.clean_up(tmp_path)
+    assert t is not None and exe_update.wait_for_clean_up(5)
+    assert not (tmp_path / exe_update.UPDATE_DIR).exists()

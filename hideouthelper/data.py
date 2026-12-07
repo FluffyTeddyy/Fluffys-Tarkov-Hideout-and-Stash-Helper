@@ -5,6 +5,7 @@ working even when its GraphQL API is down. Item icons come from assets.tarkov.de
 as PNG (Qt can't always read webp)."""
 from __future__ import annotations
 
+import gzip
 import json
 import re
 import logging
@@ -93,9 +94,11 @@ class Station:
 
 
 def _fetch(url: str, timeout: float = 60) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    # gzip: tarkov.dev's JSON shrinks about 9x (the 17 MB items file comes down as ~2 MB)
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read()
+        body = r.read()
+        return gzip.decompress(body) if r.headers.get("Content-Encoding") == "gzip" else body
 
 
 def refresh_data(mode: str = "pve", force: bool = False) -> list[str]:
@@ -119,6 +122,8 @@ def refresh_data(mode: str = "pve", force: bool = False) -> list[str]:
 
 class HideoutDb:
     def __init__(self, mode: str = "pve"):
+        self.mode = mode
+
         def load(name):
             return json.loads((CACHE_DIR / f"{mode}_{name}.json").read_text(encoding="utf-8"))["data"]
 
@@ -236,6 +241,68 @@ class HideoutDb:
         return [f[-1] for f in found[:limit]]
 
 
+# ---------- flea market prices ----------
+PRICE_MAX_AGE = 20 * 60  # tarkov.dev rescans the flea every few minutes; don't fetch more than this
+
+
+@dataclass
+class Price:
+    """What tarkov.dev saw on the flea market for one item (roubles; None = not on the flea)."""
+    lowest: int | None        # cheapest offer at its last scan
+    avg24h: int | None        # average of the cheapest offers over the last 24 hours
+    low24h: int | None
+    high24h: int | None
+    offers: int               # how many offers its last scan saw
+    trader: str               # trader that pays the most ("" = none buys it)
+    trader_price: int
+    slots: int                # size in the stash (width x height)
+    min_level: int | None     # player level the flea needs for this item
+    scanned: str              # ISO time of tarkov.dev's last flea scan of it
+
+
+def _price_cache(mode: str) -> Path:
+    return CACHE_DIR / f"{mode}_prices.json"
+
+
+def load_prices(mode: str, trader_names: dict[str, str], max_age: float = PRICE_MAX_AGE) -> dict[str, Price]:
+    """Flea prices for every item. Downloads tarkov.dev's item file (~17 MB) at most every
+    max_age seconds and keeps just the prices; uses the saved copy when offline."""
+    path = _price_cache(mode)
+    raw = None
+    if not path.exists() or time.time() - path.stat().st_mtime > max_age:
+        try:
+            items = json.loads(_fetch(JSON_BASE.format(mode=mode, name="items"), timeout=90))["data"]["items"]
+            keep = ("lastLowPrice", "avg24hPrice", "low24hPrice", "high24hPrice", "lastOfferCount",
+                    "width", "height", "minLevelForFlea", "lastScan", "sellToTrader")
+            raw = {iid: {k: it.get(k) for k in keep} for iid, it in items.items()}
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(raw), encoding="utf-8")
+            tmp.replace(path)
+        except Exception as e:  # offline: fall back to the last copy
+            log.warning("Could not download prices: %s", e)
+            if not path.exists():
+                raise
+    if raw is None:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    out = {}
+    for iid, it in raw.items():
+        best = max(it.get("sellToTrader") or [], key=lambda t: t.get("priceRUB") or 0, default=None)
+        out[iid] = Price(it.get("lastLowPrice"), it.get("avg24hPrice"), it.get("low24hPrice"),
+                         it.get("high24hPrice"), int(it.get("lastOfferCount") or 0),
+                         trader_names.get(best["trader"], "") if best else "",
+                         int(best.get("priceRUB") or 0) if best else 0,
+                         max(1, int(it.get("width") or 1) * int(it.get("height") or 1)),
+                         it.get("minLevelForFlea"), it.get("lastScan") or "")
+    return out
+
+
+def prices_age(mode: str) -> float | None:
+    """Seconds since the prices were downloaded (None = never)."""
+    p = _price_cache(mode)
+    return time.time() - p.stat().st_mtime if p.exists() else None
+
+
 # ---------- icons ----------
 def icon_path(item_id: str) -> Path:
     return ICON_DIR / f"{item_id}.png"
@@ -286,6 +353,12 @@ def load_item_icon_bgr(item_id: str) -> np.ndarray | None:
 
 
 def format_count(item_id: str, n: int) -> str:
+    """Money as "1 200 000" with non-breaking spaces, so a label never wraps inside the number."""
     if item_id in CURRENCIES:
-        return f"{n:,}".replace(",", " ")
+        return f"{n:,}".replace(",", "\u00a0")
     return str(n)
+
+
+def format_money(item_id: str, n: int) -> str:
+    """A money amount with its symbol: "100 980 ₽" (non-breaking spaces)."""
+    return f"{format_count(item_id, n)}\u00a0{CURRENCIES[item_id]}"

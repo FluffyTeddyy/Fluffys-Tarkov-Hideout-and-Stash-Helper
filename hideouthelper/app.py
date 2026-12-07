@@ -5,6 +5,7 @@ import html
 import json
 import logging
 import sys
+import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
@@ -13,14 +14,14 @@ from pathlib import Path
 import cv2
 import mss
 import numpy as np
-from PySide6.QtCore import QObject, QPoint, QRect, QSize, Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QImage, QPainter, QPixmap
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout,
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QLayout, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
                                QScrollArea, QSizePolicy, QTabWidget, QVBoxLayout, QWidget)
 
 from . import data
-from .data import CURRENCIES, HideoutDb, ItemReq, Station, format_count
+from .data import CURRENCIES, HideoutDb, ItemReq, Station, format_count, format_money
 from .state import Need, State, sell_advice
 
 log = logging.getLogger(__name__)
@@ -61,6 +62,8 @@ QPushButton#stfilter {{ padding: 2px; min-width: 0; }}
 QPushButton#stfilter:checked {{ background: #22383c; border-color: {CYAN}; }}
 QPushButton#stfilter[maxed="true"] {{ background: transparent; border-color: #232523; }}
 QCheckBox {{ color: {MUTED}; spacing: 6px; }}
+QPushButton:focus, QComboBox:focus {{ border: 1px solid {GOLD}; outline: none; }}
+QCheckBox:focus {{ color: {GOLD}; }}
 QToolTip {{ background: #222; color: {TEXT}; border: 1px solid #555; }}
 QScrollBar:vertical {{ background: {BG}; width: 10px; }}
 QScrollBar::handle:vertical {{ background: #333; min-height: 30px; }}
@@ -277,6 +280,34 @@ class FlowLayout(QLayout):
             x += hint.width() + self._sp
             line_h = max(line_h, hint.height())
         return y + line_h - rect.y()
+
+
+# What a search result shows for its price (SearchPanel._price_for): None = not asked, a data.Price,
+# or one of these.
+LOADING = object()   # the download is running
+NO_PRICE = object()  # the prices are here, but tarkov.dev has none for this item
+PRICE_RETRY_S = 120  # after a failed price download, don't try again sooner
+
+
+class PriceError(str):
+    """The price download failed; the text says why."""
+
+
+def _set_content(area: QScrollArea, w: QWidget) -> None:
+    """Replaces a scroll area's content, keeping where it was scrolled to."""
+    bar = area.verticalScrollBar().value()
+    area.setWidget(w)
+    area.verticalScrollBar().setValue(bar)
+
+
+def _hours_since(iso: str) -> float | None:
+    """Hours since an ISO time like tarkov.dev's "2026-12-05T08:38:03.000Z" (None if unreadable)."""
+    from datetime import datetime, timezone
+    try:
+        t = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+        return (datetime.now(timezone.utc) - t).total_seconds() / 3600
+    except (ValueError, TypeError, AttributeError):
+        return None
 
 
 def short_count(item_id: str, n: int) -> str:
@@ -682,7 +713,8 @@ class ScanStopRow(QFrame):
 class SearchResultRow(QFrame):
     """One search hit: is it still needed for the hideout, and how many can you sell?"""
 
-    def __init__(self, db: HideoutDb, state: State, item_id: str, on_quest_toggle=None):
+    def __init__(self, db: HideoutDb, state: State, item_id: str, on_quest_toggle=None,
+                 price=None, on_price=None):
         super().__init__()
         self.setObjectName("hit")
         self.setStyleSheet(f"#hit {{ background: {PANEL}; border: 1px solid #262826; }}"
@@ -703,10 +735,10 @@ class SearchResultRow(QFrame):
         fc = lambda n: format_count(item_id, n)  # noqa: E731
         fir_note = f" ({fc(a.needed_fir)} of them Found in Raid)" if a.needed_fir else ""
         if a.needed == 0 and not a.maybe:
-            verdict, col = "✓ Safe to sell: no hideout upgrade you have left needs it", GREEN
+            verdict, col = "✓ None needed for hideout", GREEN
         elif a.needed == 0:
             names = ", ".join(sorted({u.station.name for u in a.maybe}))
-            verdict, col = f"Probably safe to sell: only {names} might need it (level not known yet)", GOLD
+            verdict, col = f"Probably none needed for hideout: only {names} might need it (level not known yet)", GOLD
         elif a.spare is None:
             known = f"you have at least {fc(a.have_fir)} (Found in Raid)" if a.have_fir is not None \
                 else "your count isn't scanned yet"
@@ -740,7 +772,64 @@ class SearchResultRow(QFrame):
         ql = self._quest_line(a, fc, on_quest_toggle)
         if ql:
             text.addWidget(ql)
+        pl = self._price_line(price)
+        if pl:
+            text.addWidget(pl)
         lay.addLayout(text, 1)
+        if on_price and item_id not in CURRENCIES:
+            asked = price is not None
+            btn = QPushButton("↻ PRICE" if asked else "₽ FLEA PRICE")
+            btn.setObjectName("filter")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setToolTip("Check the price again" if asked else
+                           "Check what it sells for on the flea market and to traders (prices from tarkov.dev)")
+            btn.setEnabled(price is not LOADING)
+            btn.clicked.connect(lambda: on_price(item_id))
+            lay.addWidget(btn, 0, Qt.AlignTop)
+
+    @staticmethod
+    def _price_line(price) -> QLabel | None:
+        """The flea market and best trader price, once asked for."""
+        if price is None:
+            return None
+        if price is LOADING:
+            return _label("Checking the flea market…", MUTED, 12)
+        if price is NO_PRICE:
+            return _label("tarkov.dev has no flea or trader price for this item.", MUTED, 12)
+        if isinstance(price, PriceError):
+            return _label(f"Couldn't get prices: {html.escape(price)}", RED, 12)
+        rub = lambda n: format_money(data.ROUBLES, n)  # noqa: E731
+        trader = (f"<b>{html.escape(price.trader)}</b> pays {rub(price.trader_price)}" if price.trader
+                  else "no trader buys it")
+        if price.avg24h is None and price.lowest is None:
+            body = f"Can't be sold on the flea market · {trader}"
+        else:
+            parts = []
+            if price.avg24h:
+                parts.append(f"24 h average <b>{rub(price.avg24h)}</b>")
+            if price.lowest:
+                parts.append(f"cheapest now {rub(price.lowest)}")
+            parts.append(f"{price.offers} offers")
+            per = price.avg24h or price.lowest
+            if price.slots > 1 and per:
+                parts.append(f"≈{short_count(data.ROUBLES, per // price.slots)}\u00a0₽ per slot")
+            parts.append(trader)
+            age = _hours_since(price.scanned)
+            if age is not None and age >= 2:
+                parts.append(f"<span style='color:{MUTED}'>last seen {age:.0f} h ago</span>")
+            body = "Flea: " + " · ".join(parts)
+        lbl = _label(body, GOLD, 12)
+        lbl.setWordWrap(True)
+        tip = []
+        if price.low24h and price.high24h:
+            tip.append(f"Last 24 h: {rub(price.low24h)} to {rub(price.high24h)}")
+        if price.min_level:
+            tip.append(f"The flea market sells this from player level {html.escape(str(price.min_level))}")
+        if price.scanned:
+            tip.append(f"tarkov.dev last checked the flea at {html.escape(price.scanned[:16].replace('T', ' '))} UTC")
+        tip.append("Flea prices are what buyers pay; selling there costs a fee on top.")
+        lbl.setToolTip("<br>".join(tip))
+        return lbl
 
     @staticmethod
     def _quest_line(a, fc, on_toggle) -> QLabel | None:
@@ -784,6 +873,7 @@ class SearchResultRow(QFrame):
 class SearchPanel(QWidget):
     """A search box for any item in the game, with "can I sell it?" answers under it."""
     _icons_ready = Signal()
+    _prices_ready = Signal(object)
 
     def __init__(self, db: HideoutDb, state: State):
         super().__init__()
@@ -804,17 +894,59 @@ class SearchPanel(QWidget):
         self.area.setMaximumHeight(330)
         self.area.hide()
         lay.addWidget(self.area)
-        self.timer = QTimer(self, singleShot=True, interval=150, timeout=self.refresh)
+        self.timer = QTimer(self, singleShot=True, interval=150, timeout=self._new_search)
         self.box.textChanged.connect(lambda _: self.timer.start())
         self._icons_ready.connect(self.refresh)
         self._fetching: set[str] = set()
+        # flea prices: downloaded on the first click (data.load_prices keeps a copy for a while)
+        self._prices: dict | None = None
+        self._asked: set[str] = set()  # items whose price is shown
+        self._price_error: PriceError | None = None
+        self._price_thread: threading.Thread | None = None
+        self._failed_at = 0.0
+        self._prices_ready.connect(self._got_prices)
+
+    def _ask_price(self, item_id: str):
+        self._asked.add(item_id)
+        age = data.prices_age(self.db.mode)
+        stale = self._prices is None or age is None or age > data.PRICE_MAX_AGE
+        busy = self._price_thread is not None and self._price_thread.is_alive()
+        if stale and not busy and time.time() - self._failed_at > PRICE_RETRY_S:
+            self._price_error = None
+            self._price_thread = threading.Thread(target=self._fetch_prices, daemon=True)
+            self._price_thread.start()
+        self.refresh()
+
+    def _fetch_prices(self):  # in a thread
+        try:
+            self._prices_ready.emit(data.load_prices(self.db.mode, self.db.trader_names))
+        except Exception as e:  # offline with no saved copy
+            self._prices_ready.emit(PriceError(str(e) or type(e).__name__))
+
+    def _got_prices(self, result):
+        if isinstance(result, PriceError):
+            self._price_error, self._failed_at = result, time.time()
+        else:
+            self._prices, self._price_error = result, None
+        self.refresh()
+
+    def _price_for(self, item_id: str):
+        if item_id not in self._asked:
+            return None
+        if self._prices is not None:  # also while newer ones download
+            return self._prices.get(item_id) or NO_PRICE
+        if self._price_thread is not None and self._price_thread.is_alive():
+            return LOADING
+        return self._price_error or LOADING
 
     def _toggle_quest(self, name: str, done: bool):
         self.state.set_quest_done(name, done)
         self.state.save()
-        bar = self.area.verticalScrollBar().value()
         self.refresh()
-        self.area.verticalScrollBar().setValue(bar)
+
+    def _new_search(self):
+        self.refresh()
+        self.area.verticalScrollBar().setValue(0)
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Escape:
@@ -833,14 +965,14 @@ class SearchPanel(QWidget):
         if not ids:
             lay.addWidget(_label("No item with that name.", MUTED, 13))
         for iid in ids:
-            lay.addWidget(SearchResultRow(self.db, self.state, iid, self._toggle_quest))
+            lay.addWidget(SearchResultRow(self.db, self.state, iid, self._toggle_quest,
+                                          self._price_for(iid), self._ask_price))
         lay.addStretch(1)
-        self.area.setWidget(w)
+        _set_content(self.area, w)
         self.area.show()
         missing = [i for i in ids if not data.icon_path(i).exists() and i not in self._fetching]
         if missing:  # icons of items the hideout never uses aren't downloaded yet
             self._fetching.update(missing)
-            import threading
 
             def fetch():
                 for i in missing:
@@ -1015,8 +1147,9 @@ class MainWindow(QMainWindow):
             self.request_file_scan.emit(p)
 
     def set_idle_status(self, extra: str = ""):
-        hk = self.cfg.get("hotkey") or "?"
-        msg = (f"In the hideout, open a station's upgrade window and press <b style='color:{CYAN}'>{hk}</b>. "
+        hk = self.cfg.get("hotkey")
+        how = f"press <b style='color:{CYAN}'>{hk}</b>" if hk else "take a screenshot and use <b>Scan a screenshot…</b>"
+        msg = (f"In the hideout, open a station's upgrade window and {how}. "
                "The station bar at the bottom is read too.")
         self.status.setText(msg + (f"<br>{extra}" if extra else ""))
 
@@ -1096,8 +1229,6 @@ class MainWindow(QMainWindow):
 
     # ----- building the lists -----
     def rebuild(self):
-        sv = self.station_area.verticalScrollBar().value()
-        hv = self.shop_area.verticalScrollBar().value()
 
         w = QWidget()
         lay = QVBoxLayout(w)
@@ -1120,8 +1251,7 @@ class MainWindow(QMainWindow):
             if st.id == self.highlight:
                 target_row = row
         lay.addStretch(1)
-        self.station_area.setWidget(w)
-        self.station_area.verticalScrollBar().setValue(sv)
+        _set_content(self.station_area, w)
         if target_row is not None:
             QTimer.singleShot(0, lambda r=target_row: self.station_area.ensureWidgetVisible(r, 0, 40))
 
@@ -1193,8 +1323,7 @@ class MainWindow(QMainWindow):
             sl.addWidget(_label(f"ALREADY HAVE ENOUGH ({len(have_all)})", DIM, 12))
             add_items(sorted(have_all, key=lambda n: self.db.item_name(n.item_id)))
         sl.addStretch(1)
-        self.shop_area.setWidget(sw)
-        self.shop_area.verticalScrollBar().setValue(hv)
+        _set_content(self.shop_area, sw)
         self.tabs.setTabText(1, f"SHOPPING LIST ({len(missing)})")
         # To scan always covers every station (the station filter is for the shopping list)
         self._build_scan_tab([n for n in every_need if n.fir] if fir_only else every_need, unknown, fir_only)
@@ -1203,7 +1332,6 @@ class MainWindow(QMainWindow):
 
     def _build_scan_tab(self, needs: list[Need], unknown_level: list[Station], fir_only: bool):
         """Where to go to fill in the "?" counts of the shopping list."""
-        sv = self.scan_area.verticalScrollBar().value()
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setContentsMargins(0, 6, 6, 6)
@@ -1270,8 +1398,7 @@ class MainWindow(QMainWindow):
             note.setStyleSheet(f"color: {TEXT}; font-size: 13px; padding: 2px;")
             lay.addWidget(note)
         lay.addStretch(1)
-        self.scan_area.setWidget(w)
-        self.scan_area.verticalScrollBar().setValue(sv)
+        _set_content(self.scan_area, w)
         self.tabs.setTabText(2, f"TO SCAN ({len(stops)})")
 
     def show_station(self, sid: str):
@@ -1350,6 +1477,16 @@ class MainWindow(QMainWindow):
         self.set_idle_status(f"<span style='color:{RED}'>Scan failed: {err.strip().splitlines()[-1]}</span>")
 
 
+class TabFocusOnly(QObject):
+    """Buttons, switches and pickers take keyboard focus from Tab only, not from clicks: the gold
+    outline (STYLE) shows where the keyboard is, and a click doesn't leave one behind."""
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Polish and isinstance(obj, (QAbstractButton, QComboBox)):
+            obj.setFocusPolicy(Qt.TabFocus)
+        return False
+
+
 def main() -> int:
     handlers: list[logging.Handler] = [logging.FileHandler(data.ROOT / "hideouthelper.log", encoding="utf-8")]
     if sys.stderr is not None:  # the exe edition has no console
@@ -1366,12 +1503,15 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().parent / "assets" / "icon.ico")))
     app.setStyleSheet(STYLE)
+    focus_filter = TabFocusOnly(app)
+    app.installEventFilter(focus_filter)
     app.setFont(QFont(FONT, 10))
 
     if data.FROZEN:  # exe edition: update itself (the Python edition's run.bat does that before starting)
         from . import exe_update
         exe_update.clean_up()
-        if exe_update.run_update_ui(cfg, _version()):
+        # SKIP_FLAG: restarted after an update couldn't be installed, so don't download it again now
+        if exe_update.SKIP_FLAG not in sys.argv[1:] and exe_update.run_update_ui(cfg, _version()):
             return 0
 
     problems = data.refresh_data(cfg.get("mode", "pve"))

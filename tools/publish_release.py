@@ -5,7 +5,7 @@
     .venv\\Scripts\\python -m tools.publish_release "What changed" --minor    # 1.2.3 -> 1.3.0
     .venv\\Scripts\\python -m tools.publish_release "What changed" --version 2.0.0
 
-Bumps VERSION, builds both zips (make_release: Python edition, build_exe: exe edition), commits
+Bumps VERSION and the README's "Latest version" line, builds both zips (make_release: Python edition, build_exe: exe edition), commits
 and pushes everything to GitHub, and creates a GitHub release with both zips attached.
 Run it with the .venv's Python: the exe is built from its packages. Needs Git and the GitHub CLI,
 signed in. --no-exe leaves the exe zip out (exe players then stay on their version).
@@ -16,7 +16,9 @@ release's first .zip, so it has to stay the first one.
 from __future__ import annotations
 
 import argparse
+import datetime
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +26,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 VERSION_FILE = ROOT / "VERSION"
+README = ROOT / "README.md"
+LATEST_LINE = re.compile(r"Latest version: [0-9.]+, released [A-Z][a-z]+ [0-9]{4}")
+MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+          "November", "December")
+
+
+def latest_line(text: str, version: str, day: datetime.date) -> str:
+    """The README with its "Latest version: 1.2.0, released December 2026" line for this release."""
+    return LATEST_LINE.sub(f"Latest version: {version}, released {MONTHS[day.month - 1]} {day.year}", text, count=1)
 
 
 def exe(name: str, *fallbacks: str) -> str:
@@ -74,6 +85,11 @@ def main() -> int:
     new = args.version or bumped(current, args.minor)
     VERSION_FILE.write_text(new + "\n", encoding="utf-8")
     print(f"Version {current} -> {new}", flush=True)
+    readme = README.read_text(encoding="utf-8")
+    if LATEST_LINE.search(readme):
+        README.write_text(latest_line(readme, new, datetime.date.today()), encoding="utf-8")
+    else:
+        print("README has no 'Latest version: ...' line to update", flush=True)
 
     sys.path.insert(0, str(ROOT))
     from tools import build_exe, make_release
@@ -82,6 +98,7 @@ def main() -> int:
         exe_zip = None if args.no_exe else build_exe.build()
     except BaseException:
         VERSION_FILE.write_text(current + "\n", encoding="utf-8")
+        README.write_text(readme, encoding="utf-8")
         raise
 
     run(GIT, "add", "-A")

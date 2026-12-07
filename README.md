@@ -8,6 +8,8 @@
   <img src="https://img.shields.io/badge/Escape%20from%20Tarkov-PvE%20%26%20PvP-7fc97f?style=for-the-badge" alt="Escape from Tarkov PvE and PvP">
 </p>
 
+<p align="center"><sub>Latest version: 1.2.0, released December 2026</sub></p>
+
 # Fluffy's Tarkov Hideout & Stash Helper
 
 A free **Escape from Tarkov hideout tracker and stash helper** for Windows. Open a station's upgrade
@@ -15,7 +17,7 @@ window in the hideout, press **F9**, and it reads what you have and what you sti
 answers the questions you ask yourself every time your stash is full:
 
 - **What do I still need** for my hideout upgrades, added up across every station?
-- **Can I sell this**, or will a hideout upgrade or a quest want it later?
+- **Can I sell this**, or will a hideout upgrade or a quest want it later? And what does it sell for?
 - **Which quest items should I keep** because they have to be *Found in Raid* and can't be bought back?
 
 No typing in your item counts, no spreadsheets, no alt-tabbing to the wiki.
@@ -31,10 +33,13 @@ Unofficial fan tool, not affiliated with Battlestate Games.
 
 ### Keep it or sell it? Search any item
 
-Type any item in the game. It tells you whether it's **safe to sell**, **how many you can spare**, or
-which hideout upgrades still need it. A red line lists **quests that need it Found in Raid**, so you
+Type any item in the game. It tells you whether **your hideout still needs it**, which upgrades
+want it, or **how many you can spare**. A red line lists **quests that need it Found in Raid**, so you
 don't sell the fabric you've been saving for Textile. Click a quest once you've handed it in and it
 stops counting.
+
+Click **₽ Flea price** on a result to see what it sells for: the 24-hour flea market average, the
+cheapest offer right now, the price per stash slot, and which trader pays the most for it.
 
 ![Searching "fabric": Fleece is safe to sell for the hideout but needed Found in Raid for Textile - Part 2](docs/images/search-fabric.png)
 
@@ -127,10 +132,12 @@ in the installer), then:
 In the window:
 
 - **Search** (the box at the top): type any item to see whether you can sell it. It says
-  *Safe to sell* when no upgrade you haven't built needs it, how many you can spare if you have more
-  than you need, or which stations still want it. A red line lists quests that take it as a
+  *None needed for hideout* when no upgrade you haven't built needs it, how many you can spare if
+  you have more than you need, or which stations still want it. A red line lists quests that take it as a
   **Found in Raid** hand-in (items a quest doesn't need FIR you can just buy back later).
   Click a quest once you've finished it so it stops counting; click it again to undo.
+  **₽ Flea price** adds the flea market's 24-hour average and cheapest offer, the price per slot
+  and the best trader price (from tarkov.dev, checked again at most every 20 minutes).
 - **Stations**: the next level's items per station: `have/need`, ✓/✗, FIR badge for
   Found-in-Raid items, and what else it needs (other stations, trader loyalty, skills).
   The level picker lets you fix or set a level by hand.
@@ -177,7 +184,8 @@ see which quests you've finished, so click a quest in the search results once it
 
 **Where does the data come from?**
 Hideout, item and quest data come from [tarkov.dev](https://tarkov.dev), refreshed at most twice a
-day and cached in `data/`, so it still works offline. Nothing about you is sent anywhere.
+day and cached in `data/`, so it still works offline. Flea prices come from tarkov.dev too, only
+when you click **₽ Flea price**. Nothing about you is sent anywhere.
 
 **The game counts look wrong. What now?**
 Scroll the mouse wheel over the item to fix the count. The last screen it read is saved as

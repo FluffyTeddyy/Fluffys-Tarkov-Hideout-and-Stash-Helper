@@ -9,8 +9,10 @@ exe zip, it is downloaded and unpacked into _update/ next to the exe, and the NE
 
 while the running one quits. The new exe waits for the old one to close, moves the old
 HideoutHelper.exe, _internal and VERSION aside (*.old), copies its own in, and starts the updated
-app, which then deletes _update and the *.old copies. If copying fails the old files are put back.
-Only those three are replaced: config.json, state.json, data/ and the log stay as they are.
+app, which then deletes _update and the *.old copies. Only those three are replaced: config.json,
+state.json, data/ and the log stay as they are. If copying fails (most often: another copy of the
+helper is still running), the old files are put back and you can quit that copy and retry, or start
+the current version with --skip-update, so it doesn't download the same update again straight away.
 
 Keep the --finish-update arguments as they are: an installed exe hands them to the next version.
 """
@@ -24,8 +26,6 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.request
-import zipfile
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -34,6 +34,12 @@ EXE_NAME = "HideoutHelper.exe"
 REPLACED = ("_internal", "VERSION")  # besides the exe itself
 UPDATE_DIR = "_update"
 FINISH_FLAG = "--finish-update"
+# A restart after an update couldn't be installed: start without checking for updates this time.
+# Versions up to 1.2.0 don't know it (see _knows_skip_flag).
+SKIP_FLAG = "--skip-update"
+_cleanup: threading.Thread | None = None  # clean_up's thread, so an update waits for it
+_DETACHED = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+MB_WARNING, MB_ERROR, MB_RETRYCANCEL, IDRETRY = 0x30, 0x10, 0x5, 4
 
 
 # ---------- in the running app ----------
@@ -58,27 +64,16 @@ def check(local_version: str) -> dict | None:
 
 def download(url: str, dest: Path, progress=None) -> None:
     """progress(done_bytes, total_bytes) -> False cancels (raises InterruptedError)."""
-    from tools.self_update import HEADERS
-    req = urllib.request.Request(url, headers={**HEADERS, "Accept": "application/octet-stream"})
-    with urllib.request.urlopen(req, timeout=30) as r, open(dest, "wb") as f:
-        total = int(r.headers.get("Content-Length") or 0)
-        done = 0
-        while chunk := r.read(256 * 1024):
-            f.write(chunk)
-            done += len(chunk)
-            if progress and progress(done, total) is False:
-                raise InterruptedError("cancelled")
+    from tools import self_update
+    self_update.download(url, dest, progress)
 
 
 def unpack(zpath: Path, root: Path) -> Path:
     """Unpacks a release's exe zip into root/_update; returns the folder holding the new exe."""
     dest = root / UPDATE_DIR
     shutil.rmtree(dest, ignore_errors=True)
-    with zipfile.ZipFile(zpath) as z:
-        for name in z.namelist():  # refuse anything that would land outside the folder
-            if name.startswith(("/", "\\")) or ".." in Path(name).parts or ":" in name:
-                raise ValueError(f"unsafe path in update: {name}")
-        z.extractall(dest)
+    from tools import self_update
+    self_update.safe_extract(zpath, dest)
     found = [p.parent for p in dest.rglob(EXE_NAME) if (p.parent / "_internal").is_dir()]
     if len(found) != 1 or not (found[0] / "VERSION").is_file():
         raise ValueError("the update zip doesn't look like this app")
@@ -87,37 +82,57 @@ def unpack(zpath: Path, root: Path) -> Path:
 
 def start_new_version(new_dir: Path) -> None:
     """Starts the new exe in update mode; the caller must quit right after."""
-    flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     subprocess.Popen([str(new_dir / EXE_NAME), FINISH_FLAG, str(Path(sys.executable).resolve()), str(os.getpid())],
-                     cwd=str(new_dir), creationflags=flags, close_fds=True)
+                     cwd=str(new_dir), creationflags=_DETACHED, close_fds=True)
+
+
+def _parts(root: Path) -> list[Path]:
+    """What an update replaces: the exe, _internal and VERSION."""
+    return [root / EXE_NAME, *(root / n for n in REPLACED)]
+
+
+def _old(p: Path) -> Path:
+    return p.with_name(p.name + ".old")
 
 
 def leftovers(root: Path) -> list[Path]:
-    names = [UPDATE_DIR, UPDATE_DIR + ".zip", EXE_NAME + ".old"] + [n + ".old" for n in REPLACED]
-    return [root / n for n in names if (root / n).exists()]
+    """What an update left behind. A *.old copy whose original is missing is not a leftover: after an
+    install that couldn't be undone it's the only copy of the program (finish_update puts it back)."""
+    found = [root / UPDATE_DIR, root / (UPDATE_DIR + ".zip")] + [_old(p) for p in _parts(root) if p.exists()]
+    return [p for p in found if p.exists()]
 
 
-def clean_up(root: Path | None = None, tries: int = 30) -> None:
+def clean_up(root: Path | None = None, tries: int = 30) -> threading.Thread | None:
     """Deletes what an update left behind. Runs in the background: the process that did the update
     may take a moment to close."""
     root = root or app_dir()
     if not leftovers(root):
-        return
+        return None
 
     def run():
         for _ in range(tries):
             for p in leftovers(root):
-                if p.is_dir():
-                    shutil.rmtree(p, ignore_errors=True)
-                else:
-                    try:
-                        p.unlink()
-                    except OSError:
-                        pass
+                try:
+                    _remove(p)
+                except OSError:
+                    pass
             if not leftovers(root):
                 return
             time.sleep(1)
-    threading.Thread(target=run, daemon=True, name="update-cleanup").start()
+    global _cleanup
+    t = _cleanup = threading.Thread(target=run, daemon=True, name="update-cleanup")
+    t.start()
+    return t
+
+
+def wait_for_clean_up(timeout_s: float = 40) -> bool:
+    """True once clean_up is done. An update must wait for it: it deletes _update and _update.zip,
+    the very paths a new update is downloaded and unpacked to."""
+    t = _cleanup
+    if t is not None:
+        t.join(timeout_s)
+        return not t.is_alive()
+    return True
 
 
 def run_update_ui(cfg: dict, local_version: str) -> bool:
@@ -127,6 +142,9 @@ def run_update_ui(cfg: dict, local_version: str) -> bool:
         return False
     rel = check(local_version)
     if not rel:
+        return False
+    if not wait_for_clean_up():
+        log.info("The last update's files are still in use; installing %s next time", rel["version"])
         return False
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog
@@ -206,20 +224,16 @@ def _remove(p: Path) -> None:
 def swap(new_dir: Path, exe: Path) -> None:
     """Replaces exe (and the _internal and VERSION next to it) with the ones in new_dir.
     On failure everything is put back as it was and the error is raised."""
-    target = exe.parent
-    pairs = [(new_dir / EXE_NAME, exe)] + [(new_dir / n, target / n) for n in REPLACED]
+    pairs = list(zip(_parts(new_dir), _parts(exe.parent)))
     for new, _ in pairs:
         if not new.exists():
             raise FileNotFoundError(new)
-    moved: list[tuple[Path, Path]] = []
     created: list[Path] = []
     try:
-        for _, cur in pairs:
-            old = cur.with_name(cur.name + ".old")
-            _retry(lambda: _remove(old))
+        for _, cur in pairs:  # a stale *.old goes first, so every *.old left is one this moved aside
+            _retry(lambda: _remove(_old(cur)))
             if cur.exists():
-                _retry(lambda: cur.rename(old))
-                moved.append((cur, old))
+                _retry(lambda: cur.rename(_old(cur)))
         for new, cur in pairs:
             created.append(cur)
             if new.is_dir():
@@ -229,15 +243,10 @@ def swap(new_dir: Path, exe: Path) -> None:
     except Exception:
         for cur in created:
             try:
-                _remove(cur)
+                _retry(lambda: _remove(cur))
             except OSError:
                 pass
-        for cur, old in moved:
-            try:
-                if not cur.exists():
-                    old.rename(cur)
-            except OSError:
-                pass
+        _repair(exe)
         raise
 
 
@@ -249,21 +258,67 @@ def _note(target: Path, msg: str) -> None:
         pass
 
 
+def _message(text: str, flags: int) -> int:
+    """A Windows message box (the finishing exe has no Qt window); returns the button clicked."""
+    return ctypes.windll.user32.MessageBoxW(None, text, "Hideout Helper update", flags)
+
+
+def _knows_skip_flag(target: Path) -> bool:
+    """Whether the installed (old) version understands SKIP_FLAG: every version after 1.2.0 does.
+    An older one would download the same update again at once, so it isn't restarted."""
+    try:
+        from tools import self_update
+        return self_update.parse(self_update.local_version(target)) > self_update.parse("1.2.0")
+    except Exception:
+        return False
+
+
+def _repair(exe: Path) -> None:
+    """After a failed install: anything still missing (the rollback couldn't put it back) comes back
+    from its *.old copy."""
+    for cur in _parts(exe.parent):
+        old = _old(cur)
+        if not cur.exists() and old.exists():
+            try:
+                _retry(lambda: old.rename(cur))
+            except OSError:
+                pass
+
+
+def _start(exe: Path, args: list[str], target: Path) -> None:
+    try:
+        subprocess.Popen([str(exe), *args], cwd=str(target), creationflags=_DETACHED, close_fds=True)
+    except OSError as e:
+        _note(target, f"couldn't start {exe.name}: {e!r}")
+        _message(f"Couldn't start the Hideout Helper ({e}).\n\nIts files are in {target}. If it doesn't start, "
+                 "download it again from the project page (your progress in state.json stays).", MB_ERROR)
+
+
 def finish_update(args: list[str]) -> int:
     """Entry point of --finish-update <old exe> <old pid> (see the module notes)."""
     if len(args) < 2:
         return 2
     exe, pid = Path(args[0]), int(args[1])
+    target = exe.parent
     new_dir = app_dir()
     _wait_for_exit(pid)
-    try:
-        swap(new_dir, exe)
-        _note(exe.parent, f"installed {(new_dir / 'VERSION').read_text(encoding='utf-8').strip()}")
-    except Exception as e:
-        _note(exe.parent, f"failed: {e!r}")
-        ctypes.windll.user32.MessageBoxW(None, f"Couldn't install the update ({e}).\n\n"
-                                         "Starting the current version; it tries again next time.",
-                                         "Hideout Helper update", 0x30)
-    flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-    subprocess.Popen([str(exe)], cwd=str(exe.parent), creationflags=flags, close_fds=True)
+    knows_skip = _knows_skip_flag(target)
+    while True:
+        try:
+            swap(new_dir, exe)
+            break
+        except Exception as e:
+            _note(target, f"failed: {e!r}")
+            then = ("Cancel starts the current version; it tries the update again next time." if knows_skip else
+                    "Cancel: start the helper again yourself later; it tries the update again then.")
+            if _message(f"Couldn't install the update ({e}).\n\nIs the Hideout Helper still open in another "
+                        f"window? Close it there, then click Retry.\n\n{then}",
+                        MB_WARNING | MB_RETRYCANCEL) == IDRETRY:
+                continue
+            _repair(exe)
+            if knows_skip:
+                _start(exe, [SKIP_FLAG], target)
+            return 1
+    _note(target, f"installed {(new_dir / 'VERSION').read_text(encoding='utf-8').strip()}")
+    _start(exe, [], target)
     return 0

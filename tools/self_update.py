@@ -36,9 +36,10 @@ TIMEOUT = 6
 KEEP = ("config.json", "state.json", "state.", ".venv/", "data/", ".git/", "dist/")
 
 
-def local_version() -> str:
+def local_version(root: Path = ROOT) -> str:
+    """The VERSION in root ("0" if there's none)."""
     try:
-        return VERSION_FILE.read_text(encoding="utf-8").strip()
+        return (root / "VERSION").read_text(encoding="utf-8").strip()
     except OSError:
         return "0"
 
@@ -62,7 +63,7 @@ def enabled() -> bool:
 # A release carries two zips (tools/make_release.py): this Python edition, and the exe edition
 # (HideoutHelper.exe, updated by hideouthelper/exe_update.py). Before 1.3.0 there was only one zip,
 # and those older updaters take the first .zip of the release, so the Python zip is uploaded first.
-EXE_ZIP_SUFFIX = "-windows.zip"
+EXE_ZIP_SUFFIX = "-Windows.zip"  # tools/build_exe.py names the exe zip with it; matched ignoring case
 
 
 def latest(repo_name: str = REPO) -> dict | None:
@@ -77,14 +78,15 @@ def latest(repo_name: str = REPO) -> dict | None:
             return None
         raise
     zips = [a for a in rel.get("assets", []) if a.get("name", "").lower().endswith(".zip")]
-    exe = [a for a in zips if a["name"].lower().endswith(EXE_ZIP_SUFFIX)]
-    src = [a for a in zips if a not in exe]
     if not zips:
         return None
+    is_exe = lambda a: a["name"].lower().endswith(EXE_ZIP_SUFFIX.lower())  # noqa: E731
+    exe = next((a for a in zips if is_exe(a)), {})
+    src = next((a for a in zips if not is_exe(a)), {})
     return {"version": rel.get("tag_name", ""),
-            "zip_url": src[0]["browser_download_url"] if src else "",
-            "exe_zip_url": exe[0]["browser_download_url"] if exe else "",
-            "exe_zip_size": int(exe[0].get("size") or 0) if exe else 0,
+            "zip_url": src.get("browser_download_url", ""),
+            "exe_zip_url": exe.get("browser_download_url", ""),
+            "exe_zip_size": int(exe.get("size") or 0),
             "notes": (rel.get("body") or "").strip()}
 
 
@@ -96,16 +98,34 @@ def _sha(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else ""
 
 
+def safe_extract(zpath: Path, dest: Path) -> None:
+    """Unpacks a release zip into dest, refusing anything that would land outside it."""
+    with zipfile.ZipFile(zpath) as z:
+        for name in z.namelist():
+            if name.startswith(("/", "\\")) or ".." in Path(name).parts or ":" in name:
+                raise ValueError(f"unsafe path in update: {name}")
+        z.extractall(dest)
+
+
+def download(url: str, dest: Path, progress=None, timeout: float = 30) -> None:
+    """Saves a release file. progress(done_bytes, total_bytes) -> False cancels (raises InterruptedError)."""
+    req = urllib.request.Request(url, headers={**HEADERS, "Accept": "application/octet-stream"})
+    with urllib.request.urlopen(req, timeout=timeout) as r, open(dest, "wb") as f:
+        total = int(r.headers.get("Content-Length") or 0)
+        done = 0
+        while chunk := r.read(256 * 1024):
+            f.write(chunk)
+            done += len(chunk)
+            if progress and progress(done, total) is False:
+                raise InterruptedError("cancelled")
+
+
 def install_zip(zpath: Path, version: str, root: Path = ROOT) -> None:
     """Copy a release zip over root (see the module notes for what's kept)."""
     work = Path(tempfile.mkdtemp(prefix="hideouthelper_update_"))
     try:
         unpacked = work / "unpacked"
-        with zipfile.ZipFile(zpath) as z:
-            for name in z.namelist():  # refuse anything that would land outside the folder
-                if name.startswith(("/", "\\")) or ".." in Path(name).parts or ":" in name:
-                    raise ValueError(f"unsafe path in update: {name}")
-            z.extractall(unpacked)
+        safe_extract(zpath, unpacked)
         tops = [p for p in unpacked.iterdir() if p.is_dir()]
         src = tops[0] if len(tops) == 1 else unpacked
         if not (src / "hideouthelper" / "app.py").exists() or not (src / "VERSION").exists():
@@ -138,8 +158,7 @@ def install(zip_url: str, version: str) -> None:
     work = Path(tempfile.mkdtemp(prefix="hideouthelper_dl_"))
     try:
         zpath = work / "release.zip"
-        with urllib.request.urlopen(urllib.request.Request(zip_url, headers=HEADERS), timeout=60) as r:
-            zpath.write_bytes(r.read())
+        download(zip_url, zpath, timeout=60)
         install_zip(zpath, version)
     finally:
         shutil.rmtree(work, ignore_errors=True)

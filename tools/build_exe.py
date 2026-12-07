@@ -22,7 +22,7 @@ from tools import make_release, self_update, slim  # noqa: E402
 
 PYINSTALLER = "pyinstaller==6.22.3"
 NAME = "HideoutHelper"           # hideouthelper/exe_update.py expects HideoutHelper.exe
-ZIP_SUFFIX = "-Windows.zip"      # tools/self_update.py tells the two release zips apart by this
+ZIP_SUFFIX = self_update.EXE_ZIP_SUFFIX  # "-Windows.zip": the updaters tell the two release zips apart by it
 WORK = ROOT / "build" / "exe"
 
 # Never imported by the app, but PyInstaller would pull them in through other packages.
@@ -35,23 +35,18 @@ HIDDEN = ["winrt.windows.media.ocr", "winrt.windows.globalization", "winrt.windo
 # Left in _internal after PyInstaller, unused by the app (on top of tools/slim.py's list).
 EXTRA_REMOVE = [
     "PySide6/Qt6Network.dll", "PySide6/Qt6Svg.dll", "PySide6/Qt6OpenGL.dll", "PySide6/Qt6Labs*.dll",
-    "PySide6/Qt6Lottie*.dll", "PySide6/Qt6Qml*.dll", "PySide6/Qt6Quick*.dll", "PySide6/pyside6qml*",
-    "PySide6/plugins/tls", "PySide6/plugins/networkinformation", "PySide6/plugins/iconengines",
+    "PySide6/Qt6Lottie*.dll", "PySide6/pyside6qml*", "PySide6/plugins/iconengines",
     "PySide6/plugins/imageformats/qsvg.dll", "PySide6/plugins/imageformats/qpdf.dll",
     "PySide6/plugins/imageformats/qicns.dll", "PySide6/plugins/imageformats/qtga.dll",
     "PySide6/plugins/imageformats/qtiff.dll", "PySide6/plugins/imageformats/qwbmp.dll",
     "PySide6/plugins/imageformats/qgif.dll",
     "PySide6/plugins/platforms/qminimal.dll", "PySide6/plugins/platforms/qoffscreen.dll",
-    "PySide6/plugins/platforms/qdirect2d.dll", "PySide6/translations",
+    "PySide6/plugins/platforms/qdirect2d.dll",
 ]
 # Must still be there, or the exe can't start / show icons / read text.
 REQUIRED = [f"{NAME}.exe", "_internal/PySide6/plugins/platforms/qwindows.dll",
             "_internal/PySide6/plugins/imageformats/qico.dll", "_internal/hideouthelper/assets/icon.ico",
             "_internal/cv2"]
-
-
-def version() -> str:
-    return (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 
 
 def ensure_pyinstaller() -> None:
@@ -116,18 +111,17 @@ def trim(app: Path) -> int:
     for pattern in slim.REMOVE + EXTRA_REMOVE:
         for p in sorted(internal.glob(pattern)):
             freed += slim.size(p)
-            shutil.rmtree(p) if p.is_dir() else p.unlink()
+            if p.is_dir():
+                shutil.rmtree(p)
+            else:
+                p.unlink()
     return freed
-
-
-def folder_size(p: Path) -> int:
-    return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
 
 
 def build(out_dir: Path | None = None) -> Path:
     if sys.platform != "win32":
         raise SystemExit("the exe can only be built on Windows")
-    ver = version()
+    ver = self_update.local_version()
     ensure_pyinstaller()
     app = run_pyinstaller(ver)
     freed = trim(app)
@@ -135,7 +129,7 @@ def build(out_dir: Path | None = None) -> Path:
     missing = [r for r in REQUIRED if not (app / r).exists()]
     if missing:
         raise SystemExit(f"the build is missing: {', '.join(missing)}")
-    print(f"Trimmed {freed / 1e6:.0f} MB; {app.name} folder is {folder_size(app) / 1e6:.0f} MB", flush=True)
+    print(f"Trimmed {freed / 1e6:.0f} MB; {app.name} folder is {slim.size(app) / 1e6:.0f} MB", flush=True)
 
     dist = out_dir or ROOT / "dist"
     dist.mkdir(parents=True, exist_ok=True)
