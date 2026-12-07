@@ -34,6 +34,7 @@ BUILD_HEADER_RE = re.compile(r"CONSTRUC\w*\s+REQ", re.I)
 CONSTRUCTION_RE = re.compile(r"CONSTRUCTION\s+TIME|PRODUCTION|BACK|UPGRADE$|CONSTRUCT$|FUTURE\s+BONUS", re.I)
 LOCKED_RE = re.compile(r"^Lock", re.I)
 UPGRADING_RE = re.compile(r"Up\s*gr[ao]d[il1]n|Constructing", re.I)
+BONUSES_RE = re.compile(r"CURRENT\s+BONUS", re.I)  # every station window shows its current bonuses
 
 
 def is_header(text: str) -> bool:
@@ -77,6 +78,7 @@ class ScanResult:
     # stations the bar shows as "Upgrading" (their bar level is the one before the upgrade)
     bar_upgrading: set[str] = field(default_factory=set)
     upgrading: bool = False  # the open window's station is being upgraded to target_level right now
+    maxed: bool = False  # the open window is a station at its max level: nothing left to build
     notes: list[str] = field(default_factory=list)
 
     @property
@@ -414,10 +416,26 @@ class Scanner:
             res.bar_levels.setdefault(sid, lvl)
         res.bar_upgrading |= more.bar_upgrading
         if header is None:
-            res.notes.append("No upgrade window open (only read the station bar).")
+            self._read_maxed(lines, res)
+            if not res.maxed:
+                res.notes.append("No upgrade window open (only read the station bar).")
             return res
         self._read_popup(img, lines, rows, header, res)
         return res
+
+    def _read_maxed(self, lines: list[Line], res: ScanResult) -> None:
+        """A station window without requirements: the station is at its max level. It shows the name
+        and "CURRENT BONUSES" (one-level stations like the Library show no level number at all)."""
+        bonus = next((ln for ln in lines if BONUSES_RE.search(ln.text)), None)
+        if bonus is None:
+            return
+        above = [ln for ln in lines if ln.y < bonus.y]
+        if any(UPGRADING_RE.search(ln.text) for ln in above):  # still being built
+            return
+        titles = [(ln, st) for ln in above if (st := match_station(ln.text, self.db))]
+        if titles:
+            res.station = max(titles, key=lambda t: t[0].y)[1]  # the window's title: nearest above
+            res.maxed = True
 
     # ----- station bar -----
     def _read_bar(self, img, rows: list[Line], header: Line | None, res: ScanResult) -> None:
@@ -623,11 +641,10 @@ class Scanner:
         wy0, wy1 = max(0, int(r.y - 7 * h)), int(r.y)
         win = img[wy0:wy1, wx0:wx1]
         if win.size:
-            cnts, _ = cv2.findContours(frame_mask(win), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+            # find_tiles joins the frame's two glowing "L" pieces: one piece alone is a corner of the icon
             best = None
-            for c in cnts:
-                x, y, w, hh = cv2.boundingRect(c)
-                if not (2.2 * h < w < 7 * h and 0.8 < w / max(hh, 1) < 1.25):
+            for x, y, w, hh in find_tiles(win, min_side=int(2.2 * h)):
+                if not (w < 7 * h and 0.8 < w / max(hh, 1) < 1.25):
                     continue
                 if not (x < cx - wx0 < x + w):
                     continue

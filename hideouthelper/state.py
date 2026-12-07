@@ -114,6 +114,11 @@ class State:
         (self.upgrading.add if on else self.upgrading.discard)(st.id)
         return changed
 
+    def apply_maxed(self, st: Station) -> bool:
+        """A scan of the station's window showed it at its max level, built and not upgrading."""
+        changed = self.set_level(st, st.max_level)
+        return self.set_upgrading(st, False) or changed
+
     def apply_bar(self, st: Station, shown: int, upgrading: bool) -> bool:
         """A level read from the station bar. While it says "Upgrading" the bar still shows the old
         level, so count it as the one being built. Returns whether anything changed."""

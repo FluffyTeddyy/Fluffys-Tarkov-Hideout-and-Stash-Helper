@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from hideouthelper.data import HideoutDb, refresh_data
-from hideouthelper.scanner import COUNT_RE, Scanner, ScanResult, to_int
+from hideouthelper.scanner import COUNT_RE, Scanner, ScanResult, _icon_score, to_int
 from hideouthelper.state import State
 
 FIX = Path(__file__).parent / "fixtures"
@@ -209,3 +209,51 @@ def test_shopping_list_for_chosen_stations_only(db, tmp_path):
     need = {n.key: n for n in st.needs(db, only={sec.id})}[wires.key]
     assert need.total == 10 and [u[0].name for u in need.uses] == ["Security"]
     assert all(u[0].id == vents.id for n in st.needs(db, only={vents.id}) for u in n.uses)
+
+
+def test_built_station_window_without_upgrades(db, scanner):
+    """A station at its max level shows only "CURRENT BONUSES" (no requirements header, and no level
+    number for one-level stations like the Library): the scan still knows which station it is."""
+    res = scanner.scan(cv2.imread(str(FIX / "library_built_window.png")))
+    assert res.station.name == "Library" and res.maxed
+    assert res.target_level is None and not res.upgrading
+    # windows with requirements aren't "maxed"
+    for f in ("security_popup.webp", "hall_of_fame_upgrading.jpg", "scav_case_construction.jpg"):
+        assert not scanner.scan(cv2.imread(str(FIX / f))).maxed, f
+
+
+def test_maxed_window_clears_upgrading(db, tmp_path):
+    """Scanning a station's max-level window ends its "Upgrading" tag: it's built."""
+    st = State(tmp_path / "state.json")
+    lib = next(s for s in db.stations.values() if s.name == "Library")
+    st.set_level(lib, 1)
+    st.set_upgrading(lib, True)  # left over from when it was being built
+    assert st.apply_maxed(lib)
+    assert st.level_of(lib) == 1 and lib.id not in st.upgrading
+    assert not st.apply_maxed(lib)  # nothing left to change
+
+
+def test_same_need_counts_go_to_the_right_items(db, scanner, monkeypatch):
+    """PCB 12/15 and CPU fan 15/15 both need 15, so the icon above each count decides which is which.
+    The tile frame glows as two "L" pieces; taking one piece cut the icon in half and made the two
+    items score almost the same (the live scan stored them swapped)."""
+    seen = {}
+    real = scanner._assign
+
+    def spy(img, reqs, reads, res):
+        for r in reads:
+            if r.need == 15:
+                seen[r.have] = scanner._tile_above(img, r)
+        return real(img, reqs, reads, res)
+
+    monkeypatch.setattr(scanner, "_assign", spy)
+    img = cv2.imread(str(FIX / "bitcoin_farm_same_need.jpg"))
+    res = scanner.scan(img)
+    have = {db.item_name(r.item_id): n for r, n in res.have}
+    assert have["Printed circuit board"] == 12 and have["CPU fan"] == 15
+    pcb, fan = (scanner.icon(next(r.item_id for r, _ in res.have if db.item_name(r.item_id) == n))
+                for n in ("Printed circuit board", "CPU fan"))
+    # each tile is clearly its own item, not a near tie
+    for tile, right, wrong in ((seen[12], pcb, fan), (seen[15], fan, pcb)):
+        assert tile.shape[0] > 50  # the whole ~60 px tile, not one corner of it
+        assert _icon_score(tile, right) > _icon_score(tile, wrong) + 0.15

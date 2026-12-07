@@ -1436,6 +1436,13 @@ class MainWindow(QMainWindow):
                              f"{res.target_level + 1} items.</span>")
             self.highlight = st.id
             self.tabs.setCurrentIndex(0)
+        elif res.station is not None and res.maxed:
+            st = res.station
+            self.state.apply_maxed(st)
+            lines.append(f"<b>{st.name}</b> is at its max level ({st.max_level}): "
+                         f"<span style='color:{GREEN}'>nothing left to collect</span>")
+            self.highlight = st.id
+            self.tabs.setCurrentIndex(0)
         elif res.station is not None and res.target_level is not None:
             st = res.station
             self.state.set_level(st, res.target_level - 1)
