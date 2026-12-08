@@ -3,6 +3,8 @@ Saved to state.json next to the app after every change."""
 from __future__ import annotations
 
 import json
+import logging
+import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -10,6 +12,7 @@ from pathlib import Path
 from .data import ROOT, HideoutDb, ItemReq, QuestUse, Station
 
 STATE_PATH = ROOT / "state.json"
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -58,13 +61,25 @@ class State:
         if path.exists():
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
-                self.levels = {k: int(v) for k, v in raw.get("levels", {}).items()}
-                self.have = raw.get("have", {})
-                self.hidden = set(raw.get("hidden", []))
-                self.upgrading = set(raw.get("upgrading", []))
-                self.done_quests = set(raw.get("done_quests", []))
-            except (ValueError, OSError):
-                pass
+                levels = {k: int(v) for k, v in raw.get("levels", {}).items()}
+                have = dict(raw.get("have", {}))
+                hidden, upgrading = set(raw.get("hidden", [])), set(raw.get("upgrading", []))
+                done_quests = set(raw.get("done_quests", []))
+            except (ValueError, TypeError, AttributeError, OSError) as e:
+                self._keep_unreadable(e)
+            else:
+                self.levels, self.have, self.hidden = levels, have, hidden
+                self.upgrading, self.done_quests = upgrading, done_quests
+
+    def _keep_unreadable(self, err: Exception) -> None:
+        """A state.json that can't be read is copied aside before the next save replaces it, so the
+        progress in it isn't lost (updates keep every state.* file)."""
+        copy = self.path.with_name(time.strftime("state.unreadable-%Y%m%d-%H%M%S.json"))
+        try:
+            shutil.copy2(self.path, copy)
+            log.warning("Couldn't read %s (%s); starting empty, the old file is kept as %s", self.path, err, copy.name)
+        except OSError as e:
+            log.warning("Couldn't read %s (%s) or keep a copy of it: %s", self.path, err, e)
 
     def save(self) -> None:
         tmp = self.path.with_suffix(".tmp")

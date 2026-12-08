@@ -396,7 +396,11 @@ class ItemTile(QFrame):
         step = 5000 if self.req.item_id in CURRENCIES else 1
         if e.modifiers() & Qt.ShiftModifier:
             step *= 10
-        d = 1 if e.angleDelta().y() > 0 else -1
+        dy = e.angleDelta().y()
+        if not dy:  # sideways scrolling (tilt wheel, touchpad) isn't a count change
+            e.ignore()
+            return
+        d = 1 if dy > 0 else -1
         cur = self.state.have_of(self.req) or 0
         self.state.set_have(self.req, max(0, cur + d * step))
         self.state.save()
@@ -1024,6 +1028,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.cfg, self.db, self.state = cfg, db, state
         self.highlight: str | None = None
+        self._scroll_to_highlight = False  # once, on the next rebuild (not every time it redraws)
         self.setWindowTitle(f"Fluffy's Tarkov Hideout & Stash Helper {_version()}".strip())
         self.resize(1120, 860)
         # Qt shows tooltips only in the active window by default; players hover this one while the game has focus
@@ -1258,8 +1263,9 @@ class MainWindow(QMainWindow):
                 target_row = row
         lay.addStretch(1)
         _set_content(self.station_area, w)
-        if target_row is not None:
+        if target_row is not None and self._scroll_to_highlight:
             QTimer.singleShot(0, lambda r=target_row: self.station_area.ensureWidgetVisible(r, 0, 40))
+        self._scroll_to_highlight = False
 
         sw = QWidget()
         sl = QVBoxLayout(sw)
@@ -1407,8 +1413,13 @@ class MainWindow(QMainWindow):
         _set_content(self.scan_area, w)
         self.tabs.setTabText(2, f"TO SCAN ({len(stops)})")
 
-    def show_station(self, sid: str):
+    def _focus(self, sid: str):
+        """Highlight a station and bring it into view on the next rebuild."""
         self.highlight = sid
+        self._scroll_to_highlight = True
+
+    def show_station(self, sid: str):
+        self._focus(sid)
         self.rebuild()
         self.tabs.setCurrentIndex(0)
 
@@ -1440,14 +1451,14 @@ class MainWindow(QMainWindow):
             if nxt is not None:
                 lines.append(f"<span style='color:{MUTED}'>Scan it again when it's done to read the level "
                              f"{res.target_level + 1} items.</span>")
-            self.highlight = st.id
+            self._focus(st.id)
             self.tabs.setCurrentIndex(0)
         elif res.station is not None and res.maxed:
             st = res.station
             self.state.apply_maxed(st)
             lines.append(f"<b>{st.name}</b> is at its max level ({st.max_level}): "
                          f"<span style='color:{GREEN}'>nothing left to collect</span>")
-            self.highlight = st.id
+            self._focus(st.id)
             self.tabs.setCurrentIndex(0)
         elif res.station is not None and res.target_level is not None:
             st = res.station
@@ -1466,7 +1477,7 @@ class MainWindow(QMainWindow):
             if res.missing_reads:
                 lines.append(f"<span style='color:{GOLD}'>Couldn't read: "
                              + ", ".join(self.db.short_name(q.item_id) for q in res.missing_reads) + "</span>")
-            self.highlight = st.id
+            self._focus(st.id)
             self.tabs.setCurrentIndex(0)
         if res.bar_levels:
             busy = [self.db.stations[s].name for s in res.bar_upgrading]
@@ -1487,7 +1498,7 @@ class MainWindow(QMainWindow):
 
     @Slot(str)
     def on_scan_failed(self, err: str):
-        self.set_idle_status(f"<span style='color:{RED}'>Scan failed: {err.strip().splitlines()[-1]}</span>")
+        self.set_idle_status(f"<span style='color:{RED}'>Scan failed: {html.escape(err.strip().splitlines()[-1])}</span>")
 
 
 class TabFocusOnly(QObject):

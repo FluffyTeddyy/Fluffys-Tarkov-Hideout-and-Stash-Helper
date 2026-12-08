@@ -123,7 +123,9 @@ def refresh_data(mode: str = "pve", force: bool = False) -> list[str]:
         try:
             raw = _fetch(JSON_BASE.format(mode=mode, name=name))
             json.loads(raw)["data"]  # make sure it's real before replacing the cache
-            path.write_bytes(raw)
+            tmp = path.with_suffix(".tmp")  # a cut-off write must not leave a broken cache behind
+            tmp.write_bytes(raw)
+            tmp.replace(path)
         except Exception as e:  # offline, site down... keep the old copy
             log.warning("Could not download %s: %s", name, e)
             if not path.exists():
