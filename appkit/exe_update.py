@@ -487,7 +487,8 @@ def finish_update(app: AppInfo, args: list[str]) -> int:
     notes = _notes_name(app)
     try:  # data, README...: the program is in place already, so a problem here isn't fatal
         from .self_update import apply_files
-        apply_files(app, new_dir, target, skip=tuple(filter(None, (app.exe_name, "_internal/", "VERSION", notes))))
+        swapped = [p.name + "/" if p.is_dir() else p.name for p in _parts(app, new_dir)]  # in place already
+        apply_files(app, new_dir, target, skip=tuple(filter(None, (*swapped, notes))))
     except Exception as e:
         _note(app, target, f"couldn't copy all of {version}'s data files: {e!r}")
     if notes and (new_dir / notes).is_file():

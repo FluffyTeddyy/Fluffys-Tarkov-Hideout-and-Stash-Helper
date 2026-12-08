@@ -24,9 +24,7 @@ import urllib.error
 from pathlib import Path
 
 from . import fetch
-from .info import AppInfo, local_version, parse_version
-
-MANIFEST = "MANIFEST.txt"  # the files the installed version shipped (written by make_release)
+from .info import MANIFEST, AppInfo, local_version, parse_version  # MANIFEST: what the installed version shipped
 
 
 def enabled(app: AppInfo) -> bool:

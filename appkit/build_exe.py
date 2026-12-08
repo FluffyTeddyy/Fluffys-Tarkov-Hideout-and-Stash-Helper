@@ -26,7 +26,7 @@ import zipfile
 from pathlib import Path
 
 from . import exe_update, fetch
-from .info import AppInfo, ReleaseInfo, local_version, parse_version
+from .info import MANIFEST, AppInfo, ReleaseInfo, local_version, manifest_text, parse_version
 from .make_release import git_ignored
 
 PYINSTALLER = "pyinstaller==6.22.3"
@@ -167,7 +167,7 @@ def add_shipped(app: AppInfo, rel: ReleaseInfo, built: Path) -> list[str]:
         rels.append(name)
     shutil.copy2(app.root / "VERSION", built / "VERSION")
     # What this version ships besides the program, so an update can remove files a later one drops.
-    (built / "MANIFEST.txt").write_text("\n".join(sorted(rels + ["MANIFEST.txt"])) + "\n", encoding="utf-8")
+    (built / MANIFEST).write_text(manifest_text(rels), encoding="utf-8")
     return rels
 
 

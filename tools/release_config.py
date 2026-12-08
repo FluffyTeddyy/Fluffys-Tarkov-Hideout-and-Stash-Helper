@@ -9,7 +9,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from appkit import ReleaseInfo  # noqa: E402
 from appkit.build_exe import WINRT_OCR  # noqa: E402
-from appkit.info import MAINTAINER_TOOLS  # noqa: E402
 from hideouthelper.appinfo import APP  # noqa: E402
 from tools import slim  # noqa: E402
 
@@ -17,7 +16,7 @@ RELEASE = ReleaseInfo(
     include=("hideouthelper/*.py", "hideouthelper/assets/*", "tools/*.py", "setup.bat", "run.bat",
              "requirements.txt", "README.md", "VERSION"),
     required=("hideouthelper/app.py", "setup.bat", "run.bat"),
-    exclude_names=MAINTAINER_TOOLS | {"make_icon.py"},
+    exclude_names=("make_icon.py",),  # on top of appkit's maintainer tools
     product_name="Fluffy's Tarkov Hideout & Stash Helper",
     icon="hideouthelper/assets/icon.ico",
     add_data=(("hideouthelper/assets", "hideouthelper/assets"),),

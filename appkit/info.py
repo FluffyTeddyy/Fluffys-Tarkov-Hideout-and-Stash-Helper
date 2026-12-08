@@ -5,7 +5,7 @@ editions) and a ReleaseInfo in tools/release_config.py (used only to build and p
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -27,7 +27,7 @@ class AppInfo:
     files_stay: str          # "your settings in config.json stay": said when the app can't be started
     notes_file: str = ""     # relative to root: the release notes, for the app to show once ("" = none)
     first_zip_before: str = ""   # updaters before this version install the release's first zip
-    skip_flag_after: str = "1.2.0"  # versions after this one understand --skip-update
+    skip_flag_after: str = ""   # versions after this one understand --skip-update ("" = every version)
     after_pip: tuple[str, ...] = ()  # python arguments run after requirements.txt changed (a trim script)
     # Copies one release file over the install (rel, src, dst); None = a plain copy. For files that
     # mix shipped data and the player's own (PoT: quests made in the quest editor).
@@ -39,12 +39,19 @@ class AppInfo:
 
 
 MAINTAINER_TOOLS = frozenset({"make_release.py", "publish_release.py", "build_exe.py", "release_config.py"})
+# What a version ships, in both editions' release files, so the updater can remove files a later
+# version drops (appkit.self_update.apply_files reads it).
+MANIFEST = "MANIFEST.txt"
+
+
+def manifest_text(rels: list[str]) -> str:
+    return "\n".join(sorted([*rels, MANIFEST])) + "\n"
 
 
 @dataclass(frozen=True)
 class ReleaseInfo:
-    # The Python zip: these globs (relative to root) minus git-ignored files and MAINTAINER_TOOLS.
-    # appkit's own files are always added.
+    # The Python zip: these globs (relative to root) minus git-ignored files, MAINTAINER_TOOLS and
+    # exclude_names. appkit's own files are always added.
     include: tuple[str, ...]
     required: tuple[str, ...]        # the zip isn't built if one is missing
     product_name: str                # in the exe's Properties > Details
@@ -57,7 +64,7 @@ class ReleaseInfo:
     local_only: tuple[str, ...] = ()  # local-only modules (.git/info/exclude): the build stops if one gets in
     trim: tuple[str, ...] = ()       # globs inside _internal to delete (on top of build_exe.DEFAULT_TRIM)
     company: str = "FluffyTeddyy"
-    exclude_names: frozenset[str] = field(default=MAINTAINER_TOOLS)
+    exclude_names: tuple[str, ...] = ()  # file names left out of the Python zip (on top of MAINTAINER_TOOLS)
 
 
 def parse_version(v: str) -> tuple:

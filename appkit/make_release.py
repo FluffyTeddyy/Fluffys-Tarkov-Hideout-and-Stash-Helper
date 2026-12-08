@@ -14,7 +14,7 @@ import zipfile
 from pathlib import Path
 
 from .fetch import PYTHON_ZIP_SUFFIX
-from .info import AppInfo, ReleaseInfo, local_version
+from .info import MAINTAINER_TOOLS, MANIFEST, AppInfo, ReleaseInfo, local_version, manifest_text
 
 APPKIT_FILES = ("appkit/*.py", "appkit/*.bat")
 
@@ -35,8 +35,9 @@ def git_ignored(root: Path, paths: list[Path]) -> set[Path]:
 
 def files(app: AppInfo, rel: ReleaseInfo) -> list[Path]:
     out: list[Path] = []
+    left_out = MAINTAINER_TOOLS | set(rel.exclude_names)
     for pattern in (*rel.include, *APPKIT_FILES):
-        out += [p for p in app.root.glob(pattern) if p.is_file() and p.name not in rel.exclude_names]
+        out += [p for p in app.root.glob(pattern) if p.is_file() and p.name not in left_out]
     out = sorted(set(out))
     ignored = git_ignored(app.root, out)
     return [p for p in out if p not in ignored]
@@ -59,7 +60,7 @@ def build(app: AppInfo, rel: ReleaseInfo, out_dir: Path | None = None) -> Path:
         for p, name in zip(picked, rels):
             z.write(p, f"{app.zip_top}/{name}")
         # What this version ships, so the updater can remove files a later version drops.
-        z.writestr(f"{app.zip_top}/MANIFEST.txt", "\n".join(sorted(rels + ["MANIFEST.txt"])) + "\n")
+        z.writestr(f"{app.zip_top}/{MANIFEST}", manifest_text(rels))
     raw = sum(p.stat().st_size for p in picked)
     print(f"{len(picked)} files, {raw / 1e6:.1f} MB -> {out.name}: {out.stat().st_size / 1e6:.2f} MB", flush=True)
     return out
