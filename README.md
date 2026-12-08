@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Escape%20from%20Tarkov-PvE%20%26%20PvP-7fc97f?style=for-the-badge" alt="Escape from Tarkov PvE and PvP">
 </p>
 
-<p align="center"><sub>Latest version: 1.3.0, released December 2026</sub></p>
+<p align="center"><sub>Latest version: 1.3.1, released December 2026</sub></p>
 
 # Fluffy's Tarkov Hideout & Stash Helper
 
