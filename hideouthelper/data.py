@@ -40,6 +40,17 @@ USER_AGENT = "tarkov-hideout-helper/1.0"
 MAX_QUEST_KINDS = 10
 
 
+def _plain(text: str) -> str:
+    """A name from tarkov.dev without < and >: the UI shows names as Qt rich text, where a tag such as
+    <img src="file://..."> would make Windows open a network path. No real name has them."""
+    return text.replace("<", "").replace(">", "")
+
+
+def _file_name(text: str) -> str:
+    """An id from tarkov.dev made safe as a file name (real ids are letters and digits already)."""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", text)
+
+
 @dataclass
 class ItemReq:
     item_id: str
@@ -135,11 +146,11 @@ class HideoutDb:
         for k, v in load("items_en").items():
             iid, _, kind = k.partition(" ")
             if kind == "Name":
-                self.item_names[iid] = v
+                self.item_names[iid] = _plain(v)
             elif kind == "ShortName":
-                self.item_short[iid] = v
+                self.item_short[iid] = _plain(v)
         traders = load("traders_en")
-        trader_name = {k.split(" ")[0]: v for k, v in traders.items() if k.endswith(" Nickname")}
+        trader_name = {k.split(" ")[0]: _plain(v) for k, v in traders.items() if k.endswith(" Nickname")}
 
         self.trader_names = trader_name
         self.quest_uses: dict[str, list[QuestUse]] = {}
@@ -150,7 +161,7 @@ class HideoutDb:
 
         self.stations: dict[str, Station] = {}
         for sid, s in raw.items():
-            st = Station(sid, names.get(s["name"], s["normalizedName"]), s["normalizedName"])
+            st = Station(sid, _plain(names.get(s["name"], s["normalizedName"])), s["normalizedName"])
             for lv in s["levels"]:
                 st.levels.append(Level(
                     level=lv["level"],
@@ -163,7 +174,7 @@ class HideoutDb:
                               if r["station"] != sid],
                     traders=[(trader_name.get(r["trader"], r["trader"]), r["value"])
                              for r in lv["traderRequirements"] if r.get("requirementType", "level") == "level"],
-                    skills=[(SKILL_NAMES.get(r["skill"], names.get(r["skill"], r["skill"])), r["level"])
+                    skills=[(_plain(SKILL_NAMES.get(r["skill"], names.get(r["skill"], r["skill"]))), r["level"])
                             for r in lv["skillRequirements"]],
                 ))
             st.levels.sort(key=lambda lv: lv.level)
@@ -174,7 +185,7 @@ class HideoutDb:
         "Any of these" objectives with lots of items (any weapon, any armour...) are left out."""
         seen: dict[tuple[str, str], QuestUse] = {}
         for t in raw["tasks"].values():
-            name = names.get(t["name"], t["name"])
+            name = _plain(names.get(t["name"], t["name"]))
             for o in t["objectives"]:
                 if o.get("type") != "giveItem" or not o.get("foundInRaid") or o.get("optional"):
                     continue
@@ -305,11 +316,11 @@ def prices_age(mode: str) -> float | None:
 
 # ---------- icons ----------
 def icon_path(item_id: str) -> Path:
-    return ICON_DIR / f"{item_id}.png"
+    return ICON_DIR / f"{_file_name(item_id)}.png"
 
 
 def station_icon_path(st: Station) -> Path:
-    return ICON_DIR / f"station-{st.normalized}.png"
+    return ICON_DIR / f"station-{_file_name(st.normalized)}.png"
 
 
 def _download_image(url: str, dest: Path) -> bool:
