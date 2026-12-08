@@ -321,6 +321,9 @@ def short_count(item_id: str, n: int) -> str:
     return f"{n / 1000:.0f}k"
 
 
+SCROLL_HINT = "<br><i>Scroll here to correct the count</i>"
+
+
 class ItemTile(QFrame):
     """One requirement like in the game: icon, have/need, tick or cross. Scroll on it to correct
     the count by hand."""
@@ -386,7 +389,7 @@ class ItemTile(QFrame):
         tip += f"<br>You have: {h} (read {ago(state.have_age(req))})"
         if extra_tip:
             tip += f"<br>{extra_tip}"
-        tip += "<br><i>Scroll here to correct the count</i>"
+        tip += SCROLL_HINT
         self.setToolTip(tip)
 
     def wheelEvent(self, e):
@@ -623,6 +626,8 @@ class ShoppingCell(QFrame):
                         compact=True, bound=need.bound)
         tile.changed.connect(self.changed)
         lay.addWidget(tile, 0, Qt.AlignHCenter)
+        # the full name also shows over the short name and "more" text (scrolling only works on the icon)
+        self.setToolTip(tile.toolTip().replace(SCROLL_HINT, ""))
         name = QLabel()
         name.setAlignment(Qt.AlignCenter)
         name.setStyleSheet(f"color: {TEXT}; font-size: 12px;")
@@ -1022,6 +1027,8 @@ class MainWindow(QMainWindow):
         self.highlight: str | None = None
         self.setWindowTitle(f"Fluffy's Tarkov Hideout & Stash Helper {_version()}".strip())
         self.resize(1120, 860)
+        # Qt shows tooltips only in the active window by default; players hover this one while the game has focus
+        self.setAttribute(Qt.WA_AlwaysShowToolTips)
         if cfg.get("always_on_top"):
             self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
 
