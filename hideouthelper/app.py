@@ -1522,10 +1522,11 @@ def main() -> int:
     app.setFont(QFont(FONT, 10))
 
     if data.FROZEN:  # exe edition: update itself (the Python edition's run.bat does that before starting)
-        from . import exe_update
-        exe_update.clean_up()
-        # SKIP_FLAG: restarted after an update couldn't be installed, so don't download it again now
-        if exe_update.SKIP_FLAG not in sys.argv[1:] and exe_update.run_update_ui(cfg, _version()):
+        from appkit import exe_update  # shared with other apps (appkit/)
+
+        from .appinfo import APP
+        # (--skip-update: restarted after an update couldn't be installed; update_on_start sees it)
+        if exe_update.update_on_start(APP, cfg, _version(), sys.argv[1:]):
             return 0
 
     problems = data.refresh_data(cfg.get("mode", "pve"))

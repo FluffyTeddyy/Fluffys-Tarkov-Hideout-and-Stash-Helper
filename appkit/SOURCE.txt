@@ -1,0 +1,4 @@
+This folder is a copy of appkit, the update / exe build / release code shared by
+FluffyTeddyy's apps. Don't edit it here: change the canonical copy (its own repository,
+next to this one), run its tests, then run its sync.py to copy it into every app.
+Copied from appkit commit: 0f268dc
