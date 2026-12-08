@@ -71,7 +71,7 @@ def apply_files(app: AppInfo, src: Path, root: Path, skip: tuple[str, ...] = ())
         else:
             shutil.copy2(src / rel, dst)
     for rel in set(old_files) - set(new_files):  # shipped before, gone now
-        if not left_alone(rel) and (root / rel).is_file():
+        if not left_alone(rel) and not fetch.unsafe(rel) and (root / rel).is_file():
             (root / rel).unlink()
 
 
@@ -127,8 +127,12 @@ def update(app: AppInfo, check_only: bool = False) -> int:
     except (urllib.error.URLError, OSError, ValueError) as e:
         print(f"(Couldn't check for {app.name} updates: {getattr(e, 'reason', e)}. Starting as is.)", flush=True)
         return 0
-    if not rel or not rel["zip_url"] or parse_version(rel["version"]) <= parse_version(mine):
+    if not rel or parse_version(rel["version"]) <= parse_version(mine):
         print(f"{app.name} {mine} is up to date.", flush=True)
+        return 0
+    if not rel["zip_url"]:
+        print(f"{app.name} {rel['version']} is out (you have {mine}), but without the Python edition's zip.",
+              flush=True)
         return 0
     print(f"A new version of {app.name} is out: {rel['version']} (you have {mine}).", flush=True)
     if rel["notes"]:

@@ -393,9 +393,10 @@ def swap(app: AppInfo, new_dir: Path, exe: Path) -> None:
     created: list[Path] = []
     try:
         for _, cur in pairs:  # a stale *.old goes first, so every *.old left is one this moved aside
-            _retry(lambda: _remove(_old(cur)))
             if cur.exists():
+                _retry(lambda: _remove(_old(cur)))
                 _retry(lambda: cur.rename(_old(cur)))
+            # else: a *.old without its original is the only copy (see leftovers): _repair needs it
         for new, cur in pairs:
             created.append(cur)
             if new.is_dir():
