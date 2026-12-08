@@ -15,26 +15,19 @@ WM_HOTKEY = 0x0312
 MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT = 0x1, 0x2, 0x4, 0x8, 0x4000
 
 user32.GetForegroundWindow.restype = wintypes.HWND
-user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
 user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
 user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 
 
-def foreground_window() -> tuple[str, tuple[int, int, int, int] | None]:
-    """Title and (left, top, right, bottom) of the window in front."""
+def foreground_window() -> tuple[int, int, int, int] | None:
+    """(left, top, right, bottom) of the window in front (the game, when the hotkey is pressed)."""
     hwnd = user32.GetForegroundWindow()
-    if not hwnd:
-        return "", None
-    n = user32.GetWindowTextLengthW(hwnd)
-    buf = ctypes.create_unicode_buffer(n + 1)
-    user32.GetWindowTextW(hwnd, buf, n + 1)
     r = wintypes.RECT()
-    if not user32.GetWindowRect(hwnd, ctypes.byref(r)):
-        return buf.value, None
-    return buf.value, (r.left, r.top, r.right, r.bottom)
+    if not hwnd or not user32.GetWindowRect(hwnd, ctypes.byref(r)):
+        return None
+    return r.left, r.top, r.right, r.bottom
 
 
 def parse_hotkey(spec: str) -> tuple[int, int]:
@@ -69,7 +62,6 @@ class GlobalHotkey(QObject):
         self.spec = spec
         self.mods, self.vk = parse_hotkey(spec)
         self._tid = 0
-        self.registered = threading.Event()
         self.failed = threading.Event()
         self._thread = threading.Thread(target=self._run, name="hotkey", daemon=True)
         self._thread.start()
@@ -80,7 +72,6 @@ class GlobalHotkey(QObject):
             log.warning("Could not register hotkey %s (already used by another app?)", self.spec)
             self.failed.set()
             return
-        self.registered.set()
         msg = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             if msg.message == WM_HOTKEY:

@@ -81,16 +81,18 @@ def load_config() -> dict:
     cfg = dict(DEFAULT_CONFIG)
     if CONFIG_PATH.exists():
         try:
-            cfg.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
+            raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                cfg.update(raw)
         except ValueError:
             pass
     else:
-        CONFIG_PATH.write_text(json.dumps(DEFAULT_CONFIG, indent=2), encoding="utf-8")
+        save_config(DEFAULT_CONFIG)
     return cfg
 
 
 def save_config(cfg: dict) -> None:
-    CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    data.write_atomic(CONFIG_PATH, json.dumps(cfg, indent=2))
 
 
 def ago(seconds: float | None) -> str:
@@ -125,10 +127,12 @@ def _faded(pm: QPixmap, opacity: float) -> QPixmap:
 
 
 def pixmap(path: Path | None, size: int) -> QPixmap | None:
-    if path is None or not path.exists():
+    if path is None:
         return None
     key = (str(path), size)
     if key not in _pix_cache:
+        if not path.exists():
+            return None
         img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
         if img is None:
             return None
@@ -163,7 +167,7 @@ class ScanWorker(QObject):
         try:
             from .winutil import foreground_window
             self._ensure()
-            _, rect = foreground_window()
+            rect = foreground_window()
             with mss.mss() as sct:
                 mons = sct.monitors[1:]
                 mon = mons[0]
@@ -195,6 +199,7 @@ class ScanWorker(QObject):
 
 class IconFetcher(QObject):
     finished = Signal()
+    got_new = Signal()  # at least one icon was downloaded (worth a redraw)
 
     def __init__(self, db: HideoutDb):
         super().__init__()
@@ -203,9 +208,12 @@ class IconFetcher(QObject):
     @Slot()
     def run(self):
         ids = {q.item_id for st in self.db.stations.values() for lv in st.levels for q in lv.items}
+        ids = [i for i in ids if not data.icon_path(i).exists()]
+        sts = [s for s in self.db.stations.values() if not data.station_icon_path(s).exists()]
         with ThreadPoolExecutor(8) as ex:
-            list(ex.map(data.ensure_item_icon, ids))
-            list(ex.map(data.ensure_station_icon, self.db.stations.values()))
+            got = [*ex.map(data.ensure_item_icon, ids), *ex.map(data.ensure_station_icon, sts)]
+        if any(got):
+            self.got_new.emit()
         self.finished.emit()
 
 
@@ -329,11 +337,11 @@ class ItemTile(QFrame):
     the count by hand."""
     changed = Signal()
 
-    def __init__(self, db: HideoutDb, state: State, req: ItemReq, need: int, have: int | None,
-                 extra_tip: str = "", size: int = 58, compact: bool = False,
-                 bound: tuple[str, int] | None = None):
+    def __init__(self, db: HideoutDb, state: State, req: ItemReq, extra_tip: str = "", size: int = 58,
+                 compact: bool = False):
         super().__init__()
         self.db, self.state, self.req = db, state, req
+        need, have, bound = req.count, state.have_of(req), state.have_bound(req)
         self.setFixedWidth(size + 26)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -408,6 +416,13 @@ class ItemTile(QFrame):
         e.accept()
 
 
+def _panel(w: QFrame, name: str, edge: str = "#262826", extra: str = "") -> None:
+    """The dark framed panel every row and cell sits on; its children stay see-through."""
+    w.setObjectName(name)
+    w.setStyleSheet(f"#{name} {{ background: {PANEL}; border: 1px solid {edge}; }}{extra}"
+                    f"#{name} * {{ background: transparent; }}")
+
+
 def _label(text: str, color: str = TEXT, size: int = 13, bold: bool = False) -> QLabel:
     l = QLabel(text)
     l.setStyleSheet(f"color: {color}; font-size: {size}px; {'font-weight: bold;' if bold else ''} background: transparent;")
@@ -422,10 +437,7 @@ class StationRow(QFrame):
         self.db, self.state, self.st = db, state, st
         cur = state.level_of(st)
         hidden = st.id in state.hidden
-        self.setObjectName("row")
-        edge = CYAN if highlight else "#262826"
-        self.setStyleSheet(f"#row {{ background: {PANEL}; border: 1px solid {edge}; }}"
-                           f"#row * {{ background: transparent; }}")
+        _panel(self, "row", CYAN if highlight else "#262826")
         lay = QHBoxLayout(self)
         lay.setContentsMargins(10, 8, 12, 8)
         lay.setSpacing(12)
@@ -486,7 +498,7 @@ class StationRow(QFrame):
                     unknown += 1
                 elif have >= q.count:
                     done += 1
-                t = ItemTile(db, state, q, q.count, have, bound=state.have_bound(q))
+                t = ItemTile(db, state, q)
                 t.changed.connect(self.changed)
                 tiles.addWidget(t)
             holder = QWidget()
@@ -556,14 +568,11 @@ class ShoppingRow(QFrame):
 
     def __init__(self, db: HideoutDb, state: State, need: Need):
         super().__init__()
-        self.setObjectName("srow")
-        self.setStyleSheet(f"#srow {{ background: {PANEL}; border: 1px solid #262826; }}"
-                           f"#srow * {{ background: transparent; }}")
+        _panel(self, "srow")
         lay = QHBoxLayout(self)
         lay.setContentsMargins(8, 6, 14, 6)
         lay.setSpacing(12)
-        req = ItemReq(need.item_id, need.total, need.fir)
-        tile = ItemTile(db, state, req, need.total, need.have, size=46, bound=need.bound)
+        tile = ItemTile(db, state, need.req, size=46)
         tile.changed.connect(self.changed)
         lay.addWidget(tile)
         text = QVBoxLayout()
@@ -617,17 +626,13 @@ class ShoppingCell(QFrame):
 
     def __init__(self, db: HideoutDb, state: State, need: Need):
         super().__init__()
-        self.setObjectName("scell")
-        self.setStyleSheet(f"#scell {{ background: {PANEL}; border: 1px solid #262826; }}"
-                           f"#scell * {{ background: transparent; }}")
+        _panel(self, "scell")
         self.setFixedWidth(self.WIDTH)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 6, 4, 6)
         lay.setSpacing(2)
-        req = ItemReq(need.item_id, need.total, need.fir)
         uses = "<br>".join(f"{st.name} {lvl} ×{format_count(need.item_id, c)}" for st, lvl, c in need.uses)
-        tile = ItemTile(db, state, req, need.total, need.have, extra_tip=f"<br>Needed for:<br>{uses}", size=50,
-                        compact=True, bound=need.bound)
+        tile = ItemTile(db, state, need.req, extra_tip=f"<br>Needed for:<br>{uses}", size=50, compact=True)
         tile.changed.connect(self.changed)
         lay.addWidget(tile, 0, Qt.AlignHCenter)
         # the full name also shows over the short name and "more" text (scrolling only works on the icon)
@@ -664,10 +669,7 @@ class ScanStopRow(QFrame):
     def __init__(self, db: HideoutDb, state: State, stop, number: int, hotkey: str, waiting: bool = False):
         super().__init__()
         self.sid = stop.station.id
-        self.setObjectName("stop")
-        self.setStyleSheet(f"#stop {{ background: {PANEL}; border: 1px solid #262826; }}"
-                           f"#stop:hover {{ border-color: #4f6c72; }}"
-                           f"#stop * {{ background: transparent; }}")
+        _panel(self, "stop", extra="#stop:hover { border-color: #4f6c72; }")
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip("Click to see this station on the Stations tab")
         lay = QHBoxLayout(self)
@@ -702,8 +704,7 @@ class ScanStopRow(QFrame):
         tiles = FlowLayout(6)
         holder.setLayout(tiles)
         for n in stop.items:
-            req = ItemReq(n.item_id, n.total, n.fir)
-            t = ItemTile(db, state, req, n.total, n.have, size=40, compact=True, bound=n.bound,
+            t = ItemTile(db, state, n.req, size=40, compact=True,
                          extra_tip="" if n in stop.new else "Also shown by a station above")
             t.changed.connect(self.changed)
             tiles.addWidget(t)
@@ -725,9 +726,7 @@ class SearchResultRow(QFrame):
     def __init__(self, db: HideoutDb, state: State, item_id: str, on_quest_toggle=None,
                  price=None, on_price=None):
         super().__init__()
-        self.setObjectName("hit")
-        self.setStyleSheet(f"#hit {{ background: {PANEL}; border: 1px solid #262826; }}"
-                           f"#hit * {{ background: transparent; }}")
+        _panel(self, "hit")
         lay = QHBoxLayout(self)
         lay.setContentsMargins(8, 5, 12, 5)
         lay.setSpacing(12)
@@ -1029,6 +1028,9 @@ class MainWindow(QMainWindow):
         self.cfg, self.db, self.state = cfg, db, state
         self.highlight: str | None = None
         self._scroll_to_highlight = False  # once, on the next rebuild (not every time it redraws)
+        # Rows ask for a redraw through this: wheel notches that queue up during one become a single
+        # redraw, and the widget that asked isn't deleted while its own event is still running.
+        self._rebuild_soon = QTimer(self, singleShot=True, interval=0, timeout=self.rebuild)
         self.setWindowTitle(f"Fluffy's Tarkov Hideout & Stash Helper {_version()}".strip())
         self.resize(1120, 860)
         # Qt shows tooltips only in the active window by default; players hover this one while the game has focus
@@ -1078,19 +1080,10 @@ class MainWindow(QMainWindow):
         st_lay.setSpacing(4)
         bar = QHBoxLayout()
         bar.setSpacing(0)
-        self.filter_group = QButtonGroup(self)
-        self.filter_buttons = {}
-        for key, tip in (("all", "Every item still needed"),
-                         ("fir", "Only items that must be Found in Raid (FIR)")):
-            b = QPushButton()
-            b.setObjectName("filter")
-            b.setCheckable(True)
-            b.setToolTip(tip)
-            b.setCursor(Qt.PointingHandCursor)
-            self.filter_group.addButton(b)
-            self.filter_buttons[key] = b
-            bar.addWidget(b)
-            b.clicked.connect(lambda _=False, k=key: self._set_cfg("shopping_filter", k))
+        # (the texts with their counts are set in rebuild)
+        self.filter_buttons = self._choice_buttons(bar, "shopping_filter", (
+            ("all", "", "Every item still needed"),
+            ("fir", "", "Only items that must be Found in Raid (FIR)")))
         bar.addSpacing(14)
         self.later = QPushButton("+ LATER UPGRADES")
         self.later.setObjectName("filter")
@@ -1108,19 +1101,9 @@ class MainWindow(QMainWindow):
         self.st_filter.setLayout(self.st_flow)
         bar.addWidget(self.st_filter, 1)
         bar.addSpacing(14)
-        self.view_group = QButtonGroup(self)
-        self.view_buttons = {}
-        for key, text, tip in (("list", "☰ LIST", "One row per item with the stations that need it"),
-                               ("grid", "▦ GRID", "Compact tiles, many per row")):
-            b = QPushButton(text)
-            b.setObjectName("filter")
-            b.setCheckable(True)
-            b.setToolTip(tip)
-            b.setCursor(Qt.PointingHandCursor)
-            self.view_group.addButton(b)
-            self.view_buttons[key] = b
-            bar.addWidget(b)
-            b.clicked.connect(lambda _=False, k=key: self._set_cfg("shopping_view", k))
+        self.view_buttons = self._choice_buttons(bar, "shopping_view", (
+            ("list", "☰ LIST", "One row per item with the stations that need it"),
+            ("grid", "▦ GRID", "Compact tiles, many per row")))
         bar.addSpacing(8)
         for i in range(bar.count()):  # the station strip may wrap: keep the buttons at the top
             if bar.itemAt(i).widget():
@@ -1138,6 +1121,22 @@ class MainWindow(QMainWindow):
         self.toast = Toast()
         self.set_idle_status()
         self.rebuild()
+
+    def _choice_buttons(self, bar: QHBoxLayout, cfg_key: str, options) -> dict[str, QPushButton]:
+        """One-of-a-kind toggle buttons for a config setting; options are (value, text, tooltip)."""
+        group = QButtonGroup(self)
+        buttons = {}
+        for key, text, tip in options:
+            b = QPushButton(text)
+            b.setObjectName("filter")
+            b.setCheckable(True)
+            b.setToolTip(tip)
+            b.setCursor(Qt.PointingHandCursor)
+            group.addButton(b)
+            buttons[key] = b
+            bar.addWidget(b)
+            b.clicked.connect(lambda _=False, k=key: self._set_cfg(cfg_key, k))
+        return buttons
 
     def _set_cfg(self, k, v):
         self.cfg[k] = v
@@ -1257,7 +1256,7 @@ class MainWindow(QMainWindow):
             if st.id in self.state.hidden and not show_hidden:
                 continue
             row = StationRow(self.db, self.state, st, highlight=st.id == self.highlight)
-            row.changed.connect(self.rebuild)
+            row.changed.connect(self._rebuild_soon.start)
             lay.addWidget(row)
             if st.id == self.highlight:
                 target_row = row
@@ -1321,13 +1320,13 @@ class MainWindow(QMainWindow):
                 holder.setLayout(flow)
                 for n in items:
                     c = ShoppingCell(self.db, self.state, n)
-                    c.changed.connect(self.rebuild)
+                    c.changed.connect(self._rebuild_soon.start)
                     flow.addWidget(c)
                 sl.addWidget(holder)
             else:
                 for n in items:
                     r = ShoppingRow(self.db, self.state, n)
-                    r.changed.connect(self.rebuild)
+                    r.changed.connect(self._rebuild_soon.start)
                     sl.addWidget(r)
 
         add_items(sorted(missing, key=sort_key))
@@ -1369,7 +1368,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(hdr)
         for i, stop in enumerate(stops, 1):
             r = ScanStopRow(self.db, self.state, stop, i, hk)
-            r.changed.connect(self.rebuild)
+            r.changed.connect(self._rebuild_soon.start)
             r.clicked.connect(self.show_station)
             lay.addWidget(r)
         if waiting:
@@ -1377,7 +1376,7 @@ class MainWindow(QMainWindow):
             lay.addWidget(_label(f"WHEN DONE UPGRADING ({len(waiting)})", GOLD, 12))
             for stop in waiting:
                 r = ScanStopRow(self.db, self.state, stop, 0, hk, waiting=True)
-                r.changed.connect(self.rebuild)
+                r.changed.connect(self._rebuild_soon.start)
                 r.clicked.connect(self.show_station)
                 lay.addWidget(r)
         if unknown_level:
@@ -1439,44 +1438,38 @@ class MainWindow(QMainWindow):
                 self.state.set_level(st, cur + 1)
                 self.state.set_upgrading(st, True)
                 bar_changes += 1
-        if res.station is not None and res.target_level is not None and res.upgrading:
-            # being built right now: its items are handed in, so count it as the new level and
-            # don't take the window's numbers (they're what was handed in) as stash counts
-            st = res.station
-            self.state.set_level(st, res.target_level)
-            self.state.set_upgrading(st, True)
-            lines.append(f"<b>{st.name}</b> is being upgraded to level {res.target_level}: "
-                         f"<span style='color:{GREEN}'>counted as level {res.target_level}</span>")
-            nxt = st.level(res.target_level + 1)
-            if nxt is not None:
-                lines.append(f"<span style='color:{MUTED}'>Scan it again when it's done to read the level "
-                             f"{res.target_level + 1} items.</span>")
-            self._focus(st.id)
-            self.tabs.setCurrentIndex(0)
-        elif res.station is not None and res.maxed:
-            st = res.station
-            self.state.apply_maxed(st)
-            lines.append(f"<b>{st.name}</b> is at its max level ({st.max_level}): "
-                         f"<span style='color:{GREEN}'>nothing left to collect</span>")
-            self._focus(st.id)
-            self.tabs.setCurrentIndex(0)
-        elif res.station is not None and res.target_level is not None:
-            st = res.station
-            self.state.set_level(st, res.target_level - 1)
-            self.state.set_upgrading(st, False)
-            for q, h in res.have:
-                self.state.set_have(q, h)
-            ok = sum(1 for q, h in res.have if h >= q.count)
-            n = len(st.level(res.target_level).items)
-            short = [f"{self.db.short_name(q.item_id)} ×{format_count(q.item_id, q.count - h)}"
-                     for q, h in res.have if h < q.count]
-            lines.append(f"<b>{st.name}</b> → level {res.target_level}: "
-                         f"<span style='color:{GREEN if ok == n else TEXT}'>{ok}/{n} items ready</span>")
-            if short:
-                lines.append(f"<span style='color:{MUTED}'>Still need: " + ", ".join(short) + "</span>")
-            if res.missing_reads:
-                lines.append(f"<span style='color:{GOLD}'>Couldn't read: "
-                             + ", ".join(self.db.short_name(q.item_id) for q in res.missing_reads) + "</span>")
+        st = res.station
+        if st is not None and (res.maxed or res.target_level is not None):
+            if res.target_level is not None and res.upgrading:
+                # being built right now: its items are handed in, so count it as the new level and
+                # don't take the window's numbers (they're what was handed in) as stash counts
+                self.state.set_level(st, res.target_level)
+                self.state.set_upgrading(st, True)
+                lines.append(f"<b>{st.name}</b> is being upgraded to level {res.target_level}: "
+                             f"<span style='color:{GREEN}'>counted as level {res.target_level}</span>")
+                if st.level(res.target_level + 1) is not None:
+                    lines.append(f"<span style='color:{MUTED}'>Scan it again when it's done to read the level "
+                                 f"{res.target_level + 1} items.</span>")
+            elif res.maxed:
+                self.state.apply_maxed(st)
+                lines.append(f"<b>{st.name}</b> is at its max level ({st.max_level}): "
+                             f"<span style='color:{GREEN}'>nothing left to collect</span>")
+            else:
+                self.state.set_level(st, res.target_level - 1)
+                self.state.set_upgrading(st, False)
+                for q, h in res.have:
+                    self.state.set_have(q, h)
+                ok = sum(1 for q, h in res.have if h >= q.count)
+                n = len(st.level(res.target_level).items)
+                short = [f"{self.db.short_name(q.item_id)} ×{format_count(q.item_id, q.count - h)}"
+                         for q, h in res.have if h < q.count]
+                lines.append(f"<b>{st.name}</b> → level {res.target_level}: "
+                             f"<span style='color:{GREEN if ok == n else TEXT}'>{ok}/{n} items ready</span>")
+                if short:
+                    lines.append(f"<span style='color:{MUTED}'>Still need: " + ", ".join(short) + "</span>")
+                if res.missing_reads:
+                    lines.append(f"<span style='color:{GOLD}'>Couldn't read: "
+                                 + ", ".join(self.db.short_name(q.item_id) for q in res.missing_reads) + "</span>")
             self._focus(st.id)
             self.tabs.setCurrentIndex(0)
         if res.bar_levels:
@@ -1564,7 +1557,7 @@ def main() -> int:
     fetcher = IconFetcher(db)
     fetcher.moveToThread(icon_thread)
     icon_thread.started.connect(fetcher.run)
-    fetcher.finished.connect(win.rebuild)
+    fetcher.got_new.connect(win.rebuild)
     fetcher.finished.connect(icon_thread.quit)
     icon_thread.start()
 

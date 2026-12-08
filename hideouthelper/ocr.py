@@ -129,6 +129,3 @@ class WindowsOcr:
             if words:
                 out.append(words)
         return out
-
-    def close(self) -> None:
-        self._loop.close()

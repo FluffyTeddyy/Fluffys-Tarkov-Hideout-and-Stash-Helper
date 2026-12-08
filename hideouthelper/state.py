@@ -9,7 +9,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .data import ROOT, HideoutDb, ItemReq, QuestUse, Station
+from .data import ROOT, HideoutDb, ItemReq, QuestUse, Station, write_atomic
 
 STATE_PATH = ROOT / "state.json"
 log = logging.getLogger(__name__)
@@ -26,6 +26,11 @@ class Need:
     # When only the other kind was scanned: ("max", n) = Found-in-Raid ones are among your n,
     # ("min", n) = you have at least your n Found-in-Raid ones.
     bound: tuple[str, int] | None = None
+
+    @property
+    def req(self) -> ItemReq:
+        """The requirement for the whole amount (its key is this need's key)."""
+        return ItemReq(self.item_id, self.total, self.fir)
 
     @property
     def missing(self) -> int | None:
@@ -62,10 +67,11 @@ class State:
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
                 levels = {k: int(v) for k, v in raw.get("levels", {}).items()}
-                have = dict(raw.get("have", {}))
+                have = {k: {"count": int(v["count"]), "at": float(v.get("at", 0))}
+                        for k, v in raw.get("have", {}).items()}
                 hidden, upgrading = set(raw.get("hidden", [])), set(raw.get("upgrading", []))
                 done_quests = set(raw.get("done_quests", []))
-            except (ValueError, TypeError, AttributeError, OSError) as e:
+            except (ValueError, TypeError, AttributeError, KeyError, OSError) as e:
                 self._keep_unreadable(e)
             else:
                 self.levels, self.have, self.hidden = levels, have, hidden
@@ -78,16 +84,15 @@ class State:
         try:
             shutil.copy2(self.path, copy)
             log.warning("Couldn't read %s (%s); starting empty, the old file is kept as %s", self.path, err, copy.name)
-        except OSError as e:
-            log.warning("Couldn't read %s (%s) or keep a copy of it: %s", self.path, err, e)
+        except OSError as e:  # most likely locked rather than broken: save beside it, never over it
+            log.warning("Couldn't read %s (%s) or keep a copy of it (%s); saving to state.unsaved.json",
+                        self.path, err, e)
+            self.path = self.path.with_name("state.unsaved.json")
 
     def save(self) -> None:
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"levels": self.levels, "have": self.have, "hidden": sorted(self.hidden),
-                                   "upgrading": sorted(self.upgrading),
-                                   "done_quests": sorted(self.done_quests)},
-                                  indent=1), encoding="utf-8")
-        tmp.replace(self.path)
+        write_atomic(self.path, json.dumps({"levels": self.levels, "have": self.have, "hidden": sorted(self.hidden),
+                                            "upgrading": sorted(self.upgrading),
+                                            "done_quests": sorted(self.done_quests)}, indent=1))
 
     # ----- reads -----
     def level_of(self, st: Station) -> int | None:
@@ -172,7 +177,7 @@ class State:
                     need.total += q.count
                     need.uses.append((st, n, q.count))
         for need in out.values():
-            need.bound = self.have_bound(ItemReq(need.item_id, need.total, need.fir))
+            need.bound = self.have_bound(need.req)
         return list(out.values())
 
     # ----- what to scan next -----
@@ -238,15 +243,10 @@ class ItemUse:
 @dataclass
 class SellAdvice:
     uses: list[ItemUse]
-    have: int | None          # how many you have of any kind (None = never scanned)
+    have: int | None          # how many of any kind (None = not scanned; a FIR count alone doesn't give it)
     have_fir: int | None      # how many of them are Found in Raid (None = never scanned)
     quests: list[QuestUse] = field(default_factory=list)  # FIR hand-ins of quests not marked done
     done_quests: list[QuestUse] = field(default_factory=list)
-
-    @property
-    def quest_fir(self) -> int:
-        """Found-in-Raid copies open quests take (only quests that take just this item)."""
-        return sum(q.count for q in self.quests if q.kinds == 1)
 
     @property
     def needed(self) -> int:
@@ -286,8 +286,6 @@ def sell_advice(state: State, db: HideoutDb, item_id: str) -> SellAdvice:
                     uses.append(ItemUse(st, lv.level, q.count, q.fir, when))
     have = state.have_of(ItemReq(item_id, 0, False))
     have_fir = state.have_of(ItemReq(item_id, 0, True))
-    if have is None and have_fir is not None:
-        have = None  # only the FIR count is known; the full count may be higher
     qs = db.quest_uses.get(item_id, [])
     return SellAdvice(uses, have, have_fir,
                       [q for q in qs if q.name not in state.done_quests],

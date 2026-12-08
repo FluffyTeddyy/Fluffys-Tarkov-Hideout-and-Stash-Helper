@@ -79,7 +79,6 @@ class ScanResult:
     bar_upgrading: set[str] = field(default_factory=set)
     upgrading: bool = False  # the open window's station is being upgraded to target_level right now
     maxed: bool = False  # the open window is a station at its max level: nothing left to build
-    notes: list[str] = field(default_factory=list)
 
     @property
     def found_anything(self) -> bool:
@@ -314,6 +313,22 @@ def count_groups(band: np.ndarray) -> list[Group]:
     return out
 
 
+def _as_line(groups: list[Group], th: int, gap: int, bold: bool = False):
+    """Glyph groups re-laid as one tidy line of dark text on white, each scaled to height th, for OCR.
+    Returns the BGR image and each group's (x0, x1, group) in it."""
+    parts, spans, x = [], [], 30
+    for g in groups:
+        ink = cv2.resize(g.ink, (max(1, round(g.ink.shape[1] * th / g.ink.shape[0])), th),
+                         interpolation=cv2.INTER_CUBIC)
+        if bold:
+            ink = cv2.erode(np.where(ink < 150, 0, 255).astype(np.uint8), np.ones((2, 2), np.uint8))
+        parts += [ink, np.full((th, gap), 255, np.uint8)]
+        spans.append((x, x + ink.shape[1], g))
+        x += ink.shape[1] + gap
+    line = cv2.copyMakeBorder(np.hstack(parts), 25, 25, 30, 30, cv2.BORDER_CONSTANT, value=255)
+    return cv2.cvtColor(line, cv2.COLOR_GRAY2BGR), spans
+
+
 def counts_in_lines(lines: list[Line]) -> list[CountRead]:
     out = []
     for ln in lines:
@@ -415,10 +430,8 @@ class Scanner:
         for sid, lvl in more.bar_levels.items():
             res.bar_levels.setdefault(sid, lvl)
         res.bar_upgrading |= more.bar_upgrading
-        if header is None:
+        if header is None:  # no upgrade window open: only the station bar, or a maxed station's window
             self._read_maxed(lines, res)
-            if not res.maxed:
-                res.notes.append("No upgrade window open (only read the station bar).")
             return res
         self._read_popup(img, lines, rows, header, res)
         return res
@@ -449,23 +462,21 @@ class Scanner:
             h = r.bottom - r.y
             if header is not None and r.y < header.bottom:  # the popup's own title, not the bar
                 continue
+
+            def under(w, r=r, h=h):  # a word just under the name
+                return r.cy < w.cy < r.cy + 2.5 * h and r.x - h < w.x < r.x + 2 * h
+
             # "Upgrading (07:30:57)" under the name while it's being built
-            if any(r.cy < w.cy < r.cy + 2.5 * h and r.x - h < w.x < r.x + 2 * h for w in busy):
+            if any(under(w) for w in busy):
                 res.bar_upgrading.add(st.id)
             near = [d for d in digits
                     if r.cy < d.cy < r.cy + 3 * h and r.x - 5 * h < d.right <= r.x + 0.5 * h]
-            if not near:
-                # not built yet: the bar says "Locked" under the name instead of a level
-                if any(LOCKED_RE.match(w.text) for w in locked
-                       if r.cy < w.cy < r.cy + 2.5 * h and r.x - h < w.x < r.x + 2 * h):
-                    res.bar_levels[st.id] = 0
-                else:  # e.g. drawn over the striped icon of a station that's being upgraded
-                    lvl = self._bar_digits(img, r)
-                    if lvl is not None and 0 <= lvl <= st.max_level:
-                        res.bar_levels[st.id] = lvl
-                continue
-            d = min(near, key=lambda d: (r.x - d.right) + abs(d.cy - r.cy))
-            lvl = to_int(d.text)
+            if near:
+                lvl = to_int(min(near, key=lambda d: (r.x - d.right) + abs(d.cy - r.cy)).text)
+            elif any(under(w) for w in locked):  # not built yet: "Locked" instead of a level
+                lvl = 0
+            else:  # e.g. drawn over the striped icon of a station that's being upgraded
+                lvl = self._bar_digits(img, r)
             if lvl is not None and 0 <= lvl <= st.max_level:
                 res.bar_levels[st.id] = lvl
 
@@ -483,13 +494,7 @@ class Scanner:
             groups = count_groups(img[y0:y1, x0:x1])
             if not groups:
                 continue
-            th = 30
-            parts = []
-            for g in groups:
-                parts += [cv2.resize(g.ink, (max(1, round(g.ink.shape[1] * th / g.ink.shape[0])), th),
-                                     interpolation=cv2.INTER_CUBIC), np.full((th, 20), 255, np.uint8)]
-            line = cv2.cvtColor(cv2.copyMakeBorder(np.hstack(parts), 25, 25, 30, 30, cv2.BORDER_CONSTANT,
-                                                   value=255), cv2.COLOR_GRAY2BGR)
+            line, _ = _as_line(groups, 30, 20)
             for scale in (1.0, 1.5):
                 text = " ".join(ln.text for ln in self.ocr.read(line, scale))
                 m = re.fullmatch(r"\s*([0-9OoØøDIl]{2})\s*", text)
@@ -506,8 +511,7 @@ class Scanner:
         titles = [(r, match_station(r.text, self.db)) for r in rows
                   if r.bottom <= header.y and header.y - r.bottom < 20 * hh]
         titles = [(r, st) for r, st in titles if st is not None]
-        if not titles:
-            res.notes.append("Found an upgrade window but couldn't read the station name.")
+        if not titles:  # an upgrade window, but the station name wasn't readable
             return
         title, st = max(titles, key=lambda t: t[0].y)
         res.station = st
@@ -515,8 +519,7 @@ class Scanner:
         res.upgrading = any(UPGRADING_RE.search(ln.text) for ln in lines
                             if title.bottom - 2 <= ln.y < header.y and abs(ln.x - title.x) < 8 * hh)
         lvl = st.level(target) if target is not None else None
-        if lvl is None:
-            res.notes.append(f"{st.name}: couldn't read which level the window is for.")
+        if lvl is None:  # couldn't read which level the window is for
             return
         res.target_level = target
 
@@ -533,7 +536,6 @@ class Scanner:
         x0, y0, x1, y1 = box
         region = img[y0:y1, x0:x1]
         if region.size == 0:
-            res.notes.append("Upgrade window looked empty.")
             return
         reads = []
 
@@ -573,18 +575,8 @@ class Scanner:
         # Windows OCR is picky about small text and skips different counts depending on size and
         # stroke weight, so read a few renderings and let the vote settle it.
         for th, bold in ((30, False), (40, False), (30, True), (40, True)):
-            gap = np.full((th, int(th * 1.7)), 255, np.uint8)
-            parts, spans, x = [], [], 30
-            for g in groups:
-                img = cv2.resize(g.ink, (max(1, round(g.ink.shape[1] * th / g.ink.shape[0])), th),
-                                 interpolation=cv2.INTER_CUBIC)
-                if bold:
-                    img = cv2.erode(np.where(img < 150, 0, 255).astype(np.uint8), np.ones((2, 2), np.uint8))
-                parts += [img, gap]
-                spans.append((x, x + img.shape[1], g))
-                x += img.shape[1] + gap.shape[1]
-            line = cv2.copyMakeBorder(np.hstack(parts), 25, 25, 30, 30, cv2.BORDER_CONSTANT, value=255)
-            words = [w for ln in self.ocr.read(cv2.cvtColor(line, cv2.COLOR_GRAY2BGR)) for w in ln.words]
+            line, spans = _as_line(groups, th, int(th * 1.7), bold)
+            words = [w for ln in self.ocr.read(line) for w in ln.words]
             for a, b, g in spans:
                 text = " ".join(w.text for w in words if a - 5 <= w.cx <= b + 5)
                 m = COUNT_RE.search(text)
@@ -628,8 +620,6 @@ class Scanner:
                 res.have.append((q, r.have))
                 pending.remove(q)
         res.missing_reads = pending
-        if pending:
-            res.notes.append(f"Couldn't read {len(pending)} of {len(reqs)} counts.")
 
     @staticmethod
     def _tile_above(img, r: CountRead) -> np.ndarray | None:

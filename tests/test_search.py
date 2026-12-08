@@ -1,15 +1,7 @@
 """The search box: finding items by name and telling whether the hideout still needs them."""
-import pytest
 
-from hideouthelper.data import HideoutDb, ItemReq, refresh_data
+from hideouthelper.data import ItemReq
 from hideouthelper.state import State, sell_advice
-
-
-@pytest.fixture(scope="module")
-def db():
-    problems = refresh_data("pve")
-    assert not problems, problems
-    return HideoutDb("pve")
 
 
 def first(db, query):

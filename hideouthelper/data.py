@@ -9,21 +9,20 @@ import gzip
 import json
 import re
 import logging
-import sys
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-log = logging.getLogger(__name__)
-
 # Where config.json, state.json, VERSION and data/ live: the project folder, or next to
 # HideoutHelper.exe in the exe edition (never inside its _internal folder).
-FROZEN = bool(getattr(sys, "frozen", False))
-ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent.parent
+from .appinfo import FROZEN, ROOT  # noqa: F401  (FROZEN: app.py uses data.FROZEN)
+
+log = logging.getLogger(__name__)
 DATA_DIR = ROOT / "data"
 CACHE_DIR = DATA_DIR / "cache"
 ICON_DIR = DATA_DIR / "icons"
@@ -44,6 +43,16 @@ def _plain(text: str) -> str:
     """A name from tarkov.dev without < and >: the UI shows names as Qt rich text, where a tag such as
     <img src="file://..."> would make Windows open a network path. No real name has them."""
     return text.replace("<", "").replace(">", "")
+
+
+def write_atomic(path: Path, raw: bytes | str) -> None:
+    """Writes via path.tmp + replace, so a write that's cut off never leaves a broken file behind."""
+    tmp = path.with_suffix(".tmp")
+    if isinstance(raw, str):
+        tmp.write_text(raw, encoding="utf-8")
+    else:
+        tmp.write_bytes(raw)
+    tmp.replace(path)
 
 
 def _file_name(text: str) -> str:
@@ -82,7 +91,6 @@ class QuestUse:
     count: int
     kinds: int = 1         # >1: the quest takes any of this many items ("3 drinking water items")
     faction: str = "Any"   # "USEC"/"BEAR" when only that side gets the quest
-    kappa: bool = False
 
 
 @dataclass
@@ -115,22 +123,23 @@ def _fetch(url: str, timeout: float = 60) -> bytes:
 def refresh_data(mode: str = "pve", force: bool = False) -> list[str]:
     """Download the data files that are missing or old. Returns problems (empty = all fine)."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    problems = []
-    for name in FILES:
+
+    def one(name: str) -> str | None:
         path = CACHE_DIR / f"{mode}_{name}.json"
         if not force and path.exists() and time.time() - path.stat().st_mtime < MAX_AGE:
-            continue
+            return None
         try:
             raw = _fetch(JSON_BASE.format(mode=mode, name=name))
             json.loads(raw)["data"]  # make sure it's real before replacing the cache
-            tmp = path.with_suffix(".tmp")  # a cut-off write must not leave a broken cache behind
-            tmp.write_bytes(raw)
-            tmp.replace(path)
+            write_atomic(path, raw)
         except Exception as e:  # offline, site down... keep the old copy
             log.warning("Could not download %s: %s", name, e)
             if not path.exists():
-                problems.append(f"{name}: {e}")
-    return problems
+                return f"{name}: {e}"
+        return None
+
+    with ThreadPoolExecutor(len(FILES)) as ex:  # all at once: the start waits for the slowest only
+        return [p for p in ex.map(one, FILES) if p]
 
 
 class HideoutDb:
@@ -174,7 +183,7 @@ class HideoutDb:
                     # A level also "requires" the station's own previous level; that's implied.
                     stations=[(r["station"], r["level"]) for r in lv["stationLevelRequirements"]
                               if r["station"] != sid],
-                    traders=[(trader_name.get(r["trader"], r["trader"]), r["value"])
+                    traders=[(trader_name.get(r["trader"]) or _plain(r["trader"]), r["value"])
                              for r in lv["traderRequirements"] if r.get("requirementType", "level") == "level"],
                     skills=[(_plain(SKILL_NAMES.get(r["skill"], names.get(r["skill"], r["skill"]))), r["level"])
                             for r in lv["skillRequirements"]],
@@ -205,8 +214,7 @@ class HideoutDb:
                         u.count += int(o.get("count") or 1)
                         continue
                     u = QuestUse(t["id"], name, self.trader_names.get(t["trader"], ""),
-                                 int(o.get("count") or 1), len(items), t.get("factionName") or "Any",
-                                 bool(t.get("kappaRequired")))
+                                 int(o.get("count") or 1), len(items), t.get("factionName") or "Any")
                     seen[key] = u
                     self.quest_uses.setdefault(iid, []).append(u)
 
@@ -218,7 +226,7 @@ class HideoutDb:
         return next((s for s in self.stations.values() if s.name.lower() == n), None)
 
     def item_name(self, iid: str) -> str:
-        return self.item_names.get(iid, iid)
+        return self.item_names.get(iid) or _plain(iid)
 
     def short_name(self, iid: str) -> str:
         return self.item_short.get(iid) or self.item_name(iid)
@@ -289,9 +297,7 @@ def load_prices(mode: str, trader_names: dict[str, str], max_age: float = PRICE_
                     "width", "height", "minLevelForFlea", "lastScan", "sellToTrader")
             raw = {iid: {k: it.get(k) for k in keep} for iid, it in items.items()}
             CACHE_DIR.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(raw), encoding="utf-8")
-            tmp.replace(path)
+            write_atomic(path, json.dumps(raw))
         except Exception as e:  # offline: fall back to the last copy
             log.warning("Could not download prices: %s", e)
             if not path.exists():
@@ -329,10 +335,12 @@ def _download_image(url: str, dest: Path) -> bool:
     try:
         raw = _fetch(url, timeout=30)
         img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_UNCHANGED)
-        if img is None:
+        ok, png = cv2.imencode(".png", img) if img is not None else (False, None)
+        if not ok:
             return False
         dest.parent.mkdir(parents=True, exist_ok=True)
-        return bool(cv2.imwrite(str(dest), img))
+        write_atomic(dest, png.tobytes())  # a half-written icon would count as downloaded
+        return True
     except Exception as e:
         log.warning("Icon download failed for %s: %s", url, e)
         return False
