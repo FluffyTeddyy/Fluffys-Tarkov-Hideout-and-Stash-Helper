@@ -15,7 +15,7 @@ import cv2
 import mss
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QThread, QTimer, Signal, Slot
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QImage, QPainter, QPixmap
+from PySide6.QtGui import QFont, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QLayout, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
                                QScrollArea, QSizePolicy, QTabWidget, QVBoxLayout, QWidget)
@@ -1007,7 +1007,6 @@ class Toast(QWidget):
         self.adjustSize()
         if screen_rect:
             l, t, w, _ = screen_rect
-            dpr = 1.0
             scr = QApplication.screenAt(QPoint(l + w // 2, t + 10)) or QApplication.primaryScreen()
             g = scr.geometry()
             self.move(g.x() + (g.width() - self.width()) // 2, g.y() + int(g.height() * 0.08))

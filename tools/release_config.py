@@ -12,6 +12,8 @@ from appkit.build_exe import WINRT_OCR  # noqa: E402
 from hideouthelper.appinfo import APP  # noqa: E402
 from tools import slim  # noqa: E402
 
+__all__ = ["APP", "RELEASE"]  # the tools import APP from here too
+
 RELEASE = ReleaseInfo(
     include=("hideouthelper/*.py", "hideouthelper/assets/*", "tools/*.py", "setup.bat", "run.bat",
              "requirements.txt", "README.md", "VERSION"),

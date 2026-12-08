@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 
 from .data import HideoutDb, ItemReq, Station, load_item_icon_bgr
-from .ocr import Line, WindowsOcr, Word
+from .ocr import Line, WindowsOcr
 
 # OCR mix-ups between digits and look-alike letters in Tarkov's font.
 DIGIT_FIX = str.maketrans({"O": "0", "o": "0", "Ø": "0", "ø": "0", "θ": "0", "∅": "0", "D": "0", "Q": "0", "I": "1", "l": "1", "|": "1", "i": "1",
