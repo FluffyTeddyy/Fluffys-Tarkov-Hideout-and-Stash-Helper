@@ -156,6 +156,8 @@ In the window:
   "Upgrading" tag, and To scan lists it under *When done upgrading*. Setting the level by hand
   clears the tag; so does a scan after it's finished.
 - Scroll the mouse wheel over any item to correct how many you have (hold Shift for ×10).
+- Click an item's picture (here or in the search results) to open its page on the Tarkov wiki in
+  your browser, e.g. to see which containers it's found in.
 - Right-click a station to hide it (e.g. one you don't care about).
 - **Scan a screenshot…** reads a saved screenshot instead of the live screen.
 

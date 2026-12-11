@@ -14,8 +14,8 @@ from pathlib import Path
 import cv2
 import mss
 import numpy as np
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QThread, QTimer, Signal, Slot
-from PySide6.QtGui import QFont, QIcon, QImage, QPainter, QPixmap
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QThread, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices, QFont, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QLayout, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
                                QScrollArea, QSizePolicy, QTabWidget, QVBoxLayout, QWidget)
@@ -330,6 +330,23 @@ def short_count(item_id: str, n: int) -> str:
 
 
 SCROLL_HINT = "<br><i>Scroll here to correct the count</i>"
+WIKI_HINT = "<br><i>Click the picture to open its wiki page (where to find it)</i>"
+
+
+class WikiIcon(QLabel):
+    """An item picture that opens the item's page on the Tarkov wiki when clicked."""
+
+    def __init__(self, db: HideoutDb, item_id: str):
+        super().__init__()
+        self.db, self.item_id = db, item_id
+        self.setCursor(Qt.PointingHandCursor)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            QDesktopServices.openUrl(QUrl(self.db.wiki_url(self.item_id)))
+            e.accept()  # handled: a row underneath (To scan tab) must not react to it too
+            return
+        super().mousePressEvent(e)
 
 
 class ItemTile(QFrame):
@@ -346,7 +363,7 @@ class ItemTile(QFrame):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(3)
-        icon = QLabel()
+        icon = WikiIcon(db, req.item_id)
         icon.setFixedSize(size + 4, size + 4)
         icon.setAlignment(Qt.AlignCenter)
         ok = (have is not None and have >= need) or (have is None and bound is not None
@@ -397,7 +414,7 @@ class ItemTile(QFrame):
         tip += f"<br>You have: {h} (read {ago(state.have_age(req))})"
         if extra_tip:
             tip += f"<br>{extra_tip}"
-        tip += SCROLL_HINT
+        tip += WIKI_HINT + SCROLL_HINT
         self.setToolTip(tip)
 
     def wheelEvent(self, e):
@@ -730,7 +747,8 @@ class SearchResultRow(QFrame):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(8, 5, 12, 5)
         lay.setSpacing(12)
-        ic = QLabel()
+        ic = WikiIcon(db, item_id)
+        ic.setToolTip("Click to open its wiki page (where to find it)")
         ic.setFixedSize(42, 42)
         ic.setAlignment(Qt.AlignCenter)
         ic.setStyleSheet("background: #1d2a2c; border: 1px solid #4f6c72;")
@@ -1560,6 +1578,9 @@ def main() -> int:
     fetcher.got_new.connect(win.rebuild)
     fetcher.finished.connect(icon_thread.quit)
     icon_thread.start()
+
+    # wiki links for clicking item pictures (weekly; until then links are built from the item name)
+    threading.Thread(target=data.refresh_wiki_links, args=(cfg.get("mode", "pve"),), daemon=True).start()
 
     hotkey = None
     if cfg.get("hotkey"):

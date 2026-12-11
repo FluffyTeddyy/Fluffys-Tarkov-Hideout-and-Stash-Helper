@@ -10,6 +10,7 @@ import json
 import re
 import logging
 import time
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -150,6 +151,8 @@ class HideoutDb:
             return json.loads((CACHE_DIR / f"{mode}_{name}.json").read_text(encoding="utf-8"))["data"]
 
         self._used: set[str] | None = None
+        self._wiki: dict | None = None
+        self._wiki_mtime = 0.0
         raw = load("hideout")
         names = load("hideout_en")
         self.item_names: dict[str, str] = {}
@@ -231,6 +234,22 @@ class HideoutDb:
     def short_name(self, iid: str) -> str:
         return self.item_short.get(iid) or self.item_name(iid)
 
+    def wiki_url(self, iid: str) -> str:
+        """The item's page on the Tarkov wiki: tarkov.dev's link when it has one (colour variants and
+        presets share a page), otherwise the page named like the item."""
+        path = _wiki_cache(self.mode)
+        try:
+            mtime = path.stat().st_mtime
+            if self._wiki is None or mtime != self._wiki_mtime:  # refresh_wiki_links may have renewed it
+                self._wiki, self._wiki_mtime = json.loads(path.read_text(encoding="utf-8")), mtime
+        except (OSError, ValueError):
+            self._wiki = self._wiki or {}
+        page = self._wiki.get(iid) if isinstance(self._wiki, dict) else None
+        if not isinstance(page, str) or not page:
+            page = self.item_name(iid).strip().replace(" ", "_")
+        # every character outside a page title's usual ones is %-encoded: the link can't leave the wiki
+        return WIKI_BASE + urllib.parse.quote(urllib.parse.unquote(page), safe="_-.,()'!/:")
+
     def search(self, query: str, limit: int = 8) -> list[str]:
         """Items whose name or short name matches every word of query, best matches first:
         exact, then starts-with, then every word starting a word of the name; hideout items before
@@ -292,12 +311,13 @@ def load_prices(mode: str, trader_names: dict[str, str], max_age: float = PRICE_
     raw = None
     if not path.exists() or time.time() - path.stat().st_mtime > max_age:
         try:
-            items = json.loads(_fetch(JSON_BASE.format(mode=mode, name="items"), timeout=90))["data"]["items"]
+            items = _fetch_items(mode)
             keep = ("lastLowPrice", "avg24hPrice", "low24hPrice", "high24hPrice", "lastOfferCount",
                     "width", "height", "minLevelForFlea", "lastScan", "sellToTrader")
             raw = {iid: {k: it.get(k) for k in keep} for iid, it in items.items()}
             CACHE_DIR.mkdir(parents=True, exist_ok=True)
             write_atomic(path, json.dumps(raw))
+            _save_wiki_links(mode, items)  # same file: keeps the wiki links fresh for free
         except Exception as e:  # offline: fall back to the last copy
             log.warning("Could not download prices: %s", e)
             if not path.exists():
@@ -320,6 +340,47 @@ def prices_age(mode: str) -> float | None:
     """Seconds since the prices were downloaded (None = never)."""
     p = _price_cache(mode)
     return time.time() - p.stat().st_mtime if p.exists() else None
+
+
+def _fetch_items(mode: str) -> dict:
+    """tarkov.dev's full item file (~17 MB): prices, wiki links, sizes, keyed by item id."""
+    items = json.loads(_fetch(JSON_BASE.format(mode=mode, name="items"), timeout=90))["data"]["items"]
+    if not isinstance(items, dict):
+        raise ValueError("unexpected items file")
+    return items
+
+
+# ---------- wiki links ----------
+WIKI_BASE = "https://escapefromtarkov.fandom.com/wiki/"
+WIKI_MAX_AGE = 7 * 24 * 3600  # new items get wiki pages rarely; the name-built link covers the gap
+
+
+def _wiki_cache(mode: str) -> Path:
+    return CACHE_DIR / f"{mode}_wiki.json"
+
+
+def _save_wiki_links(mode: str, items: dict) -> None:
+    """Keep item id -> wiki page name (only links that point into the Tarkov wiki)."""
+    pages = {}
+    for iid, it in items.items():
+        link = it.get("wikiLink") if isinstance(it, dict) else None
+        if isinstance(link, str) and link.startswith(WIKI_BASE) and len(link) > len(WIKI_BASE):
+            pages[iid] = link[len(WIKI_BASE):]
+    if pages:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        write_atomic(_wiki_cache(mode), json.dumps(pages))
+
+
+def refresh_wiki_links(mode: str, max_age: float = WIKI_MAX_AGE) -> None:
+    """Download the wiki links when the saved ones are missing or older than max_age. Runs in a
+    background thread at start-up; failures only mean name-built links until next time."""
+    path = _wiki_cache(mode)
+    if path.exists() and time.time() - path.stat().st_mtime < max_age:
+        return
+    try:
+        _save_wiki_links(mode, _fetch_items(mode))
+    except Exception as e:
+        log.warning("Could not download wiki links: %s", e)
 
 
 # ---------- icons ----------
