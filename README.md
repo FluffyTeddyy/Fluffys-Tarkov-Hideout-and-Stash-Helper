@@ -57,6 +57,13 @@ Click station icons to see only what *those* stations need. Stations at max leve
 
 ![Shopping list narrowed to Heating and Weapon Rack](docs/images/shopping-list-stations.png)
 
+### Found-in-Raid items for your quests
+
+The **Quests** tab adds up every item your quests still want handed in *Found in Raid*, like the
+hideout shopping list. Tick the quests you've done and set your level: it follows the quest chain,
+so only the quests you can take now count, not ones at the end of the game. The quests before a
+quest you tick count as done too.
+
 ### Reads the game for you: press F9
 
 Open a station's upgrade window in the hideout and press **F9**. It reads the station, the level
@@ -151,6 +158,13 @@ In the window:
 - **To scan**: which upgrade windows to open (as few as possible) so every "?" on the shopping list
   gets a count, with the unknown items each one shows. Click a station to jump to it. Items only
   later levels need are listed apart, since the game shows just the next level's window.
+- **Quests**: the quests that take Found-in-Raid items. Set **Your level** and your side (USEC or
+  BEAR) at the top. **Items to find** adds up what the quests you can take now still need (a gold
+  note says when your hideout needs the same item Found in Raid too); quests that take *any one of*
+  several items are listed below it. **Quest list** shows each quest with its items: tick the box
+  once you've handed it in. Locked quests say what's missing ("finish Textile - Part 1", "reach
+  level 42"); click a quest named there to mark it done. **+ Locked quests** counts them too.
+  Click a quest's name to open its wiki page; click a quest under *Done* to undo it.
 - **Upgrades in progress**: when a scan sees "Upgrading" (on the window or in the station bar), that
   station counts as the level being built, since its items are already handed in. It gets an
   "Upgrading" tag, and To scan lists it under *When done upgrading*. Setting the level by hand
@@ -181,12 +195,15 @@ Yes. It uses the PvE requirement lists by default; set `"mode": "regular"` in `c
 Tested at 1920×1080, 1920×1200, 2560×1440 and 3840×2160. The game has to be in English.
 
 **Does it track quests?**
-It lists quests that need an item handed in *Found in Raid*, so you know what not to sell. It can't
-see which quests you've finished, so click a quest in the search results once it's done.
+Only the quests that need items handed in *Found in Raid*, so you know what to keep. It can't see
+which quests you've finished: tick them on the **Quests** tab (or click a quest in the search results).
+Which quest unlocks which comes from tarkov.dev and the Tarkov wiki; trader reputation, story chapters
+and Scav karma aren't checked, so a few quests may show as open a little early.
 
 **Where does the data come from?**
 Hideout, item and quest data come from [tarkov.dev](https://tarkov.dev), refreshed at most twice a
-day and cached in `data/`, so it still works offline. Flea prices come from tarkov.dev too, only
+day and cached in `data/`, so it still works offline. Quest unlock rules missing there are read
+from the [Tarkov wiki](https://escapefromtarkov.fandom.com) once a week. Flea prices come from tarkov.dev too, only
 when you click **₽ Flea price**. Nothing about you is sent anywhere.
 
 **The game counts look wrong. What now?**

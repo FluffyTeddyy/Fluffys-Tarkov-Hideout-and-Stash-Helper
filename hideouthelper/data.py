@@ -29,7 +29,7 @@ CACHE_DIR = DATA_DIR / "cache"
 ICON_DIR = DATA_DIR / "icons"
 JSON_BASE = "https://json.tarkov.dev/{mode}/{name}"
 ASSET_BASE = "https://assets.tarkov.dev/"
-FILES = ("hideout", "hideout_en", "items_en", "traders_en", "tasks", "tasks_en")
+FILES = ("hideout", "hideout_en", "items_en", "traders", "traders_en", "tasks", "tasks_en")
 MAX_AGE = 12 * 3600  # re-download the data twice a day at most
 ROUBLES = "5449016a4bdc2d6f028b456f"
 DOLLARS = "5696686a4bdc2da3298b456a"
@@ -92,6 +92,33 @@ class QuestUse:
     count: int
     kinds: int = 1         # >1: the quest takes any of this many items ("3 drinking water items")
     faction: str = "Any"   # "USEC"/"BEAR" when only that side gets the quest
+
+
+@dataclass
+class HandIn:
+    """A Found-in-Raid hand-in of a quest: count of one item, or of any of a few items."""
+    items: list[str]
+    count: int
+
+
+@dataclass
+class Quest:
+    id: str
+    name: str
+    trader: str
+    min_level: int                     # the quest's own minimum player level
+    faction: str = "Any"               # "USEC"/"BEAR" when only that side gets it
+    wiki: str = ""
+    kappa: bool = False
+    # quests that come before it: (quest name, statuses it needs: "complete", "active", "failed")
+    requires: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
+    one_of: list[str] = field(default_factory=list)  # or: any one of these quests done unlocks it
+    trader_levels: list[tuple[str, int]] = field(default_factory=list)  # (trader, loyalty level)
+    trader_quests: int = 0             # how many of its trader's quests must be done first (wiki)
+    other_reqs: bool = False           # the wiki lists other requirements (story chapter, Scav karma...)
+    hand_ins: list[HandIn] = field(default_factory=list)                # Found-in-Raid ones only
+    need_level: int = 0                # its own level, or the level its trader loyalty levels need
+    level: int = 0                     # player level it needs, counting every quest before it
 
 
 @dataclass
@@ -167,11 +194,16 @@ class HideoutDb:
         trader_name = {k.split(" ")[0]: _plain(v) for k, v in traders.items() if k.endswith(" Nickname")}
 
         self.trader_names = trader_name
-        self.quest_uses: dict[str, list[QuestUse]] = {}
+        # (trader name, loyalty level) -> player level that loyalty level needs
+        self.trader_ll: dict[tuple[str, int], int] = {}
         try:
-            self._load_quests(load("tasks"), load("tasks_en"))
-        except (OSError, ValueError, KeyError) as e:  # quests are extra: the hideout part still works
-            log.warning("No quest data: %s", e)
+            for tid, t in load("traders").items():
+                for lv in t.get("levels") or []:
+                    need = int(lv.get("requiredPlayerLevel") or 0)
+                    self.trader_ll[(trader_name.get(tid, ""), int(lv["level"]))] = need
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:  # only makes quest levels less exact
+            log.warning("No trader levels: %s", e)
+        self.load_quests()
 
         self.stations: dict[str, Station] = {}
         for sid, s in raw.items():
@@ -193,6 +225,19 @@ class HideoutDb:
                 ))
             st.levels.sort(key=lambda lv: lv.level)
             self.stations[sid] = st
+
+    def load_quests(self) -> None:
+        """(Re)loads the quests from tarkov.dev's files plus what the wiki adds (refresh_quest_wiki)."""
+        self.quest_uses: dict[str, list[QuestUse]] = {}
+        self.quests: dict[str, Quest] = {}  # by name (USEC and BEAR copies are one quest)
+        try:
+            tasks, task_names = (json.loads((CACHE_DIR / f"{self.mode}_{n}.json").read_text(encoding="utf-8"))["data"]
+                                 for n in ("tasks", "tasks_en"))
+            self._load_quests(tasks, task_names)
+            self._load_quest_list(tasks, task_names)
+        except (OSError, ValueError, KeyError, TypeError) as e:  # quests are extra: the hideout part still works
+            log.warning("No quest data: %s", e)
+            self.quest_uses, self.quests = {}, {}
 
     def _load_quests(self, raw: dict, names: dict) -> None:
         """Found-in-Raid hand-ins only: anything else can be bought back when the quest comes up.
@@ -220,6 +265,104 @@ class HideoutDb:
                                  int(o.get("count") or 1), len(items), t.get("factionName") or "Any")
                     seen[key] = u
                     self.quest_uses.setdefault(iid, []).append(u)
+
+    def _load_quest_list(self, raw: dict, names: dict) -> None:
+        """Every quest with what unlocks it, so the quest list can leave out ones that are far off.
+        USEC and BEAR copies of a quest share its name and become one Quest."""
+        tasks = raw["tasks"]
+        name_of = {tid: _plain(names.get(t["name"], t["name"])) for tid, t in tasks.items()}
+        for tid, t in tasks.items():
+            name = name_of[tid]
+            faction = t.get("factionName") or "Any"
+            requires = [(name_of[r["task"]], tuple(r.get("status") or ("complete",)))
+                        for r in t.get("taskRequirements") or [] if r.get("task") in name_of]
+            trader_levels = [(self.trader_names.get(r["trader"], ""), int(r["value"]))
+                             for r in t.get("traderRequirements") or []
+                             if r.get("requirementType", "level") == "level" and r.get("trader")]
+            q = self.quests.get(name)
+            if q is not None:  # the other side's copy
+                if q.faction != faction:
+                    q.faction = "Any"
+                q.min_level = min(q.min_level, int(t.get("minPlayerLevel") or 0))
+                q.requires += [r for r in requires if r not in q.requires and r[0] != name]
+                q.trader_levels += [r for r in trader_levels if r not in q.trader_levels]
+                continue
+            q = Quest(tid, name, self.trader_names.get(t.get("trader"), ""), int(t.get("minPlayerLevel") or 0),
+                      faction=faction, wiki=t.get("wikiLink") or "", kappa=bool(t.get("kappaRequired")),
+                      requires=[r for r in requires if r[0] != name], trader_levels=trader_levels)
+            for o in t.get("objectives") or []:
+                if o.get("type") != "giveItem" or not o.get("foundInRaid") or o.get("optional"):
+                    continue
+                items = list(o.get("items") or [])
+                if not items or len(items) > MAX_QUEST_KINDS:
+                    continue
+                same = next((h for h in q.hand_ins if h.items == items), None)
+                if same:  # a 2nd hand-in of the same items
+                    same.count += int(o.get("count") or 1)
+                else:
+                    q.hand_ins.append(HandIn(items, int(o.get("count") or 1)))
+            self.quests[name] = q
+        self._add_wiki_quest_info()
+
+        for q in self.quests.values():
+            q.need_level = max([q.min_level] + [self.trader_ll.get(tl, 0) for tl in q.trader_levels])
+
+        # The level a quest really needs: its own, or that of the quests that have to come first.
+        done: dict[str, int] = {}
+
+        def level(name: str, path: frozenset) -> int:
+            if name in done:
+                return done[name]
+            q = self.quests[name]
+            lv = q.need_level
+            path = path | {name}  # guards against a loop in the data
+            for r, _ in q.requires:
+                if r in self.quests and r not in path:
+                    lv = max(lv, level(r, path))
+            any_of = [level(r, path) for r in q.one_of if r in self.quests and r not in path]
+            if any_of:
+                lv = max(lv, min(any_of))
+            done[name] = lv
+            return lv
+
+        for q in self.quests.values():
+            q.level = level(q.name, frozenset())
+
+    def _add_wiki_quest_info(self) -> None:
+        """tarkov.dev leaves out what unlocks about half the quests (no level, no quest before it: the
+        game gates them on trader loyalty and on how many of that trader's quests are done). The wiki's
+        quest infobox has the trader loyalty level, the player level and the quests before it."""
+        pages = load_quest_wiki()
+        if not pages:
+            return
+        by_title: dict[str, str] = {}
+        for q in self.quests.values():
+            by_title.setdefault(_title_key(quest_wiki_title(q)), q.name)
+        for q in self.quests.values():
+            by_title.setdefault(_title_key(q.name), q.name)
+        for q in self.quests.values():
+            w = pages.get(quest_wiki_title(q))
+            if not isinstance(w, dict):
+                continue
+            q.min_level = max(q.min_level, int(w.get("level") or 0))
+            q.trader_quests = int(w.get("quests") or 0)
+            q.other_reqs = bool(w.get("other"))
+            ll = int(w.get("ll") or 0)
+            if ll > 1 and q.trader:
+                old = max((n for t, n in q.trader_levels if t == q.trader), default=0)
+                if ll > old:
+                    q.trader_levels = [tl for tl in q.trader_levels if tl[0] != q.trader] + [(q.trader, ll)]
+            if q.requires or q.one_of:  # tarkov.dev's own list wins
+                continue
+            before = []
+            for title, status in w.get("previous") or []:
+                name = by_title.get(_title_key(str(title)))
+                if name and name != q.name and name not in (b[0] for b in before):
+                    before.append((name, ("active",) if status == "active" else ("complete",)))
+            if w.get("any") and len(before) > 1:
+                q.one_of = [b[0] for b in before]
+            else:
+                q.requires = before
 
     def ordered(self) -> list[Station]:
         return sorted(self.stations.values(), key=lambda s: s.name)
@@ -381,6 +524,139 @@ def refresh_wiki_links(mode: str, max_age: float = WIKI_MAX_AGE) -> None:
         _save_wiki_links(mode, _fetch_items(mode))
     except Exception as e:
         log.warning("Could not download wiki links: %s", e)
+
+
+# ---------- what unlocks a quest, from the wiki ----------
+WIKI_API = "https://escapefromtarkov.fandom.com/api.php"
+QUEST_WIKI = CACHE_DIR / "wiki_quests.json"  # same for PvP and PvE
+WIKI_BATCH = 50  # page titles per request (the API's limit)
+QUEST_WIKI_VERSION = 3  # raise when parse_quest_page() reads more: an older saved copy is then read again
+
+
+def quest_wiki_title(q: Quest) -> str:
+    """The wiki page title of a quest: from tarkov.dev's link, else its name."""
+    if q.wiki.startswith(WIKI_BASE) and len(q.wiki) > len(WIKI_BASE):
+        return urllib.parse.unquote(q.wiki[len(WIKI_BASE):].split("#")[0]).replace("_", " ").strip()
+    return q.name
+
+
+def _title_key(title: str) -> str:
+    return " ".join(title.replace("_", " ").split()).casefold()
+
+
+def _infobox(text: str) -> dict[str, str]:
+    """The fields of the page's {{Infobox quest ...}}, keys in lower case."""
+    m = re.search(r"\{\{\s*Infobox quest", text, re.I)
+    if not m:
+        return {}
+    depth, i = 0, m.start()
+    while i < len(text):  # find the template's own closing }} (fields hold templates too)
+        if text.startswith("{{", i):
+            depth, i = depth + 1, i + 2
+        elif text.startswith("}}", i):
+            depth, i = depth - 1, i + 2
+            if depth == 0:
+                break
+        else:
+            i += 1
+    fields = {}
+    for part in re.split(r"\n\s*\|", "\n" + text[m.end():i - 2]):
+        key, eq, value = part.partition("=")
+        if eq:
+            fields[key.strip().lower()] = value.strip()
+    return fields
+
+
+def _number(text: str) -> int:
+    m = re.search(r"\d+", text or "")
+    return int(m.group()) if m else 0
+
+
+def parse_quest_page(text: str) -> dict | None:
+    """What a quest page's infobox says unlocks it: {trader, ll, quests, level, previous: [[title, status]],
+    any, other}; quests = how many of the trader's quests must be done first; other = the page lists
+    requirements that aren't quests or levels (a story chapter, Scav karma); status "active" for
+    "Accept [[quest]]" (taking that quest is enough), "complete" otherwise; any = the previous quests
+    are alternatives ("A or B")."""
+    f = _infobox(text)
+    if not f:
+        return None
+    given = re.search(r"\[\[([^\]|#]+)", f.get("given by", ""))
+    previous, last, other = [], 0, False
+    prev = f.get("previous", "")
+    for m in re.finditer(r"\[\[([^\]|]+)(?:\|[^\]]*)?\]\]", prev):
+        title, before = m.group(1).strip(), prev[last:m.start()]
+        last = m.end()
+        if "#" in title or ":" in title:  # a section ("See requirements") or a file/category link
+            other = other or "#" in title
+            continue
+        previous.append([title, "active" if re.search(r"\baccept", before, re.I) else "complete"])
+    return {"trader": given.group(1).strip() if given else "", "ll": _number(f.get("ll requirement", "")),
+            "quests": _number(f.get("ll quests", "")), "other": other, "level": _number(f.get("pmc level", "")),
+            "previous": previous,
+            "any": bool(re.search(r"(^|[\s>])or([\s<]|$)", re.sub(r"\[\[[^\]]*\]\]", " ", prev), re.I))}
+
+
+def load_quest_wiki() -> dict:
+    """Saved wiki quest info: page title -> parse_quest_page() result (None = no such quest page)."""
+    try:
+        raw = json.loads(QUEST_WIKI.read_text(encoding="utf-8"))
+        pages = raw.get("pages") if raw.get("version") == QUEST_WIKI_VERSION else None
+        return pages if isinstance(pages, dict) else {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def refresh_quest_wiki(titles: list[str], max_age: float = WIKI_MAX_AGE) -> bool:
+    """Read the quest pages' infoboxes from the wiki (only each page's top part, 50 pages a request)
+    when the saved copy is older than max_age or misses a quest. True when it saved a new copy.
+    Runs in a background thread; failures only mean tarkov.dev's data alone until next time."""
+    titles = sorted({t for t in titles if t})
+    old = load_quest_wiki()
+    fresh = QUEST_WIKI.exists() and time.time() - QUEST_WIKI.stat().st_mtime < max_age
+    if not titles or (fresh and all(t in old for t in titles)):
+        return False
+
+    def read(batch: list[str]) -> dict:
+        query = urllib.parse.urlencode({
+            "action": "query", "prop": "revisions", "rvprop": "content", "rvslots": "main",
+            "rvsection": "0", "format": "json", "formatversion": "2", "redirects": "1",
+            "titles": "|".join(batch)})
+        d = json.loads(_fetch(f"{WIKI_API}?{query}", timeout=30))["query"]
+        renamed = {r["from"]: r["to"] for r in (d.get("normalized") or []) + (d.get("redirects") or [])}
+        texts = {}
+        for p in d.get("pages") or []:
+            revs = p.get("revisions") or []
+            if revs:
+                texts[p["title"]] = revs[0].get("slots", {}).get("main", {}).get("content") or ""
+        out = {}
+        for t in batch:
+            seen, now = set(), t
+            while now in renamed and now not in seen:  # normalized, then redirected
+                seen.add(now)
+                now = renamed[now]
+            out[t] = parse_quest_page(texts[now]) if now in texts else None
+        return out
+
+    pages: dict = {}
+    try:
+        for i in range(0, len(titles), WIKI_BATCH):
+            pages.update(read(titles[i:i + WIKI_BATCH]))
+        # a link to a page of the same name that isn't the quest (the Immunity skill): try "<name> (quest)"
+        retry = [t for t, p in pages.items() if p is None and not t.endswith(" (quest)")][:WIKI_BATCH]
+        if retry:
+            for t, p in read([f"{t} (quest)" for t in retry]).items():
+                pages[t[:-len(" (quest)")]] = p
+    except Exception as e:
+        log.warning("Could not read quest pages from the wiki: %s", e)
+        return False
+    read = sum(p is not None for p in pages.values())
+    if read < len(titles) // 2:  # the wiki changed its layout?
+        log.warning("Only %d of %d quest pages on the wiki could be read", read, len(titles))
+        return False
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    write_atomic(QUEST_WIKI, json.dumps({"version": QUEST_WIKI_VERSION, "pages": pages}))
+    return True
 
 
 # ---------- icons ----------

@@ -26,6 +26,10 @@ class Need:
     # When only the other kind was scanned: ("max", n) = Found-in-Raid ones are among your n,
     # ("min", n) = you have at least your n Found-in-Raid ones.
     bound: tuple[str, int] | None = None
+    # quest items (quests.quest_needs): (quests.QuestStatus, count) per quest, and how many
+    # Found-in-Raid ones your hideout upgrades also need
+    quests: list = field(default_factory=list)
+    hideout: int = 0
 
     @property
     def req(self) -> ItemReq:
@@ -63,6 +67,8 @@ class State:
         # items are already handed in
         self.upgrading: set[str] = set()
         self.done_quests: set[str] = set()        # quest names you've finished (marked in the search)
+        self.player_level: int | None = None      # your level, for the quest list (None = not set)
+        self.faction = "Any"                      # "USEC"/"BEAR": your side, for the quest list
         if path.exists():
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
@@ -71,11 +77,16 @@ class State:
                         for k, v in raw.get("have", {}).items()}
                 hidden, upgrading = set(raw.get("hidden", [])), set(raw.get("upgrading", []))
                 done_quests = set(raw.get("done_quests", []))
+                player_level = raw.get("player_level")
+                player_level = None if player_level is None else int(player_level)
+                faction = str(raw.get("faction", "Any"))
             except (ValueError, TypeError, AttributeError, KeyError, OSError) as e:
                 self._keep_unreadable(e)
             else:
                 self.levels, self.have, self.hidden = levels, have, hidden
                 self.upgrading, self.done_quests = upgrading, done_quests
+                self.player_level = player_level
+                self.faction = faction if faction in ("USEC", "BEAR") else "Any"
 
     def _keep_unreadable(self, err: Exception) -> None:
         """A state.json that can't be read is copied aside before the next save replaces it, so the
@@ -92,7 +103,8 @@ class State:
     def save(self) -> None:
         write_atomic(self.path, json.dumps({"levels": self.levels, "have": self.have, "hidden": sorted(self.hidden),
                                             "upgrading": sorted(self.upgrading),
-                                            "done_quests": sorted(self.done_quests)}, indent=1))
+                                            "done_quests": sorted(self.done_quests),
+                                            "player_level": self.player_level, "faction": self.faction}, indent=1))
 
     # ----- reads -----
     def level_of(self, st: Station) -> int | None:
@@ -287,6 +299,6 @@ def sell_advice(state: State, db: HideoutDb, item_id: str) -> SellAdvice:
     have = state.have_of(ItemReq(item_id, 0, False))
     have_fir = state.have_of(ItemReq(item_id, 0, True))
     qs = db.quest_uses.get(item_id, [])
-    return SellAdvice(uses, have, have_fir,
-                      [q for q in qs if q.name not in state.done_quests],
-                      [q for q in qs if q.name in state.done_quests])
+    from .quests import all_done  # quests.py builds on this module
+    done = all_done(db, state) if qs else set()
+    return SellAdvice(uses, have, have_fir, [q for q in qs if q.name not in done], [q for q in qs if q.name in done])

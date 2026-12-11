@@ -18,10 +18,11 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QThread, Q
 from PySide6.QtGui import QDesktopServices, QFont, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QLayout, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
-                               QScrollArea, QSizePolicy, QTabWidget, QVBoxLayout, QWidget)
+                               QScrollArea, QSizePolicy, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
 from . import data
 from .data import CURRENCIES, HideoutDb, ItemReq, Station, format_count, format_money
+from .quests import QuestStatus, quest_needs, statuses, with_hand_ins
 from .state import Need, State, sell_advice
 
 log = logging.getLogger(__name__)
@@ -35,6 +36,8 @@ DEFAULT_CONFIG = {
     "shopping_filter": "all",  # "all" or "fir" (Found in Raid items only)
     "shopping_view": "list",   # "list" or "grid"
     "shopping_stations": [],   # station ids the shopping list is narrowed to (empty = all)
+    "quest_view": "items",     # Quests tab: "items" (what to find) or "quests" (the quest list)
+    "quest_show_locked": False,  # also list quests you can't take yet
     "toast": True,          # small message over the game after each scan
     "sound": True,
 }
@@ -61,8 +64,11 @@ QPushButton#filter:checked {{ background: #22383c; border-color: {CYAN}; color: 
 QPushButton#stfilter {{ padding: 2px; min-width: 0; }}
 QPushButton#stfilter:checked {{ background: #22383c; border-color: {CYAN}; }}
 QPushButton#stfilter[maxed="true"] {{ background: transparent; border-color: #232523; }}
+QPushButton#tick {{ padding: 0; font-size: 16px; color: {GREEN}; }}
+QPushButton#chip {{ padding: 2px 8px; color: {MUTED}; font-size: 12px; }}
+QSpinBox {{ background: {PANEL2}; border: 1px solid #333; padding: 3px 4px; }}
 QCheckBox {{ color: {MUTED}; spacing: 6px; }}
-QPushButton:focus, QComboBox:focus {{ border: 1px solid {GOLD}; outline: none; }}
+QPushButton:focus, QComboBox:focus, QSpinBox:focus {{ border: 1px solid {GOLD}; outline: none; }}
 QCheckBox:focus {{ color: {GOLD}; }}
 QToolTip {{ background: #222; color: {TEXT}; border: 1px solid #555; }}
 QScrollBar:vertical {{ background: {BG}; width: 10px; }}
@@ -198,8 +204,10 @@ class ScanWorker(QObject):
 
 
 class IconFetcher(QObject):
+    """Background downloads at start: quest unlock rules from the wiki, then item and station icons."""
     finished = Signal()
-    got_new = Signal()  # at least one icon was downloaded (worth a redraw)
+    got_new = Signal()         # at least one icon was downloaded (worth a redraw)
+    quests_updated = Signal()  # newer quest unlock rules were saved: reload the quests
 
     def __init__(self, db: HideoutDb):
         super().__init__()
@@ -207,7 +215,14 @@ class IconFetcher(QObject):
 
     @Slot()
     def run(self):
+        quests = list(self.db.quests.values())
+        try:
+            if data.refresh_quest_wiki([data.quest_wiki_title(q) for q in quests]):
+                self.quests_updated.emit()
+        except Exception:  # the quest list then just knows less about when quests unlock
+            log.exception("quest wiki refresh failed")
         ids = {q.item_id for st in self.db.stations.values() for lv in st.levels for q in lv.items}
+        ids |= {i for q in quests for h in q.hand_ins for i in h.items}
         ids = [i for i in ids if not data.icon_path(i).exists()]
         sts = [s for s in self.db.stations.values() if not data.station_icon_path(s).exists()]
         with ThreadPoolExecutor(8) as ex:
@@ -583,7 +598,8 @@ class StationRow(QFrame):
 class ShoppingRow(QFrame):
     changed = Signal()
 
-    def __init__(self, db: HideoutDb, state: State, need: Need):
+    def __init__(self, db: HideoutDb, state: State, need: Need, uses: str | None = None):
+        """uses: what needs it (HTML); by default the stations and levels in need.uses."""
         super().__init__()
         _panel(self, "srow")
         lay = QHBoxLayout(self)
@@ -600,8 +616,9 @@ class ShoppingRow(QFrame):
         nl = QLabel(name)
         nl.setStyleSheet("font-size: 15px;")
         text.addWidget(nl)
-        uses = " · ".join(f"{st.name} {lvl} <span style='color:{DIM}'>×{format_count(need.item_id, c)}</span>"
-                          for st, lvl, c in need.uses)
+        if uses is None:
+            uses = " · ".join(f"{st.name} {lvl} <span style='color:{DIM}'>×{format_count(need.item_id, c)}</span>"
+                              for st, lvl, c in need.uses)
         ul = QLabel(f"<span style='color:{MUTED}'>{uses}</span>")
         ul.setStyleSheet("font-size: 12px;")
         ul.setWordWrap(True)
@@ -641,14 +658,16 @@ class ShoppingCell(QFrame):
     changed = Signal()
     WIDTH = 104
 
-    def __init__(self, db: HideoutDb, state: State, need: Need):
+    def __init__(self, db: HideoutDb, state: State, need: Need, uses: str | None = None):
+        """uses: what needs it (HTML lines); by default the stations and levels in need.uses."""
         super().__init__()
         _panel(self, "scell")
         self.setFixedWidth(self.WIDTH)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 6, 4, 6)
         lay.setSpacing(2)
-        uses = "<br>".join(f"{st.name} {lvl} ×{format_count(need.item_id, c)}" for st, lvl, c in need.uses)
+        if uses is None:
+            uses = "<br>".join(f"{st.name} {lvl} ×{format_count(need.item_id, c)}" for st, lvl, c in need.uses)
         tile = ItemTile(db, state, need.req, extra_tip=f"<br>Needed for:<br>{uses}", size=50, compact=True)
         tile.changed.connect(self.changed)
         lay.addWidget(tile, 0, Qt.AlignHCenter)
@@ -675,6 +694,116 @@ class ShoppingCell(QFrame):
         more = _label(txt, col, 12, col == RED)
         more.setAlignment(Qt.AlignCenter)
         lay.addWidget(more)
+
+
+def _link(href: str, text: str, color: str) -> str:
+    return f"<a href='{html.escape(href)}' style='color:{color}; text-decoration:none'>{html.escape(text)}</a>"
+
+
+class QuestRow(QFrame):
+    """A quest that takes Found-in-Raid items: name (opens its wiki page), trader, level, why it's
+    still locked, and the items it takes. The tick marks it done."""
+    changed = Signal()
+    toggled = Signal(str, bool)  # quest name, done
+
+    def __init__(self, db: HideoutDb, state: State, s: QuestStatus):
+        super().__init__()
+        q = s.quest
+        locked, done = s.status == "locked", s.status == "done"
+        _panel(self, "qrow")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 6, 12, 6)
+        lay.setSpacing(10)
+        tick = QPushButton("✓" if done else "")
+        tick.setObjectName("tick")
+        tick.setFixedSize(28, 28)
+        tick.setCursor(Qt.PointingHandCursor)
+        tick.setToolTip("Done: click to count it as not done again" if done else
+                        "Click once you've handed it in: its items stop counting and the quests after it unlock")
+        tick.clicked.connect(lambda: self.toggled.emit(q.name, not done))
+        lay.addWidget(tick, 0, Qt.AlignTop)
+
+        text = QVBoxLayout()
+        text.setSpacing(2)
+        tags = ""
+        if q.kappa:
+            tags += f"  <span style='color:{GOLD}; font-size: 11px;'>KAPPA</span>"
+        if q.faction != "Any":
+            tags += f"  <span style='color:{CYAN}; font-size: 11px;'>{q.faction} ONLY</span>"
+        name = QLabel(_link("wiki", q.name, MUTED if locked else TEXT) + tags)
+        name.setStyleSheet("font-size: 15px;")
+        name.setWordWrap(True)
+        if q.wiki:
+            name.setToolTip("Open its page on the Tarkov wiki")
+            name.linkActivated.connect(lambda _: QDesktopServices.openUrl(QUrl(q.wiki)))
+        text.addWidget(name)
+        info = [q.trader] if q.trader else []
+        if q.level:
+            info.append(f"level {q.level}+")
+        if info:
+            text.addWidget(_label(" · ".join(info), MUTED, 12))
+        if locked:
+            names: list[str] = []
+
+            def links(ns: list[str], sep: str) -> str:
+                out = []
+                for n in ns:
+                    names.append(n)
+                    out.append(_link(str(len(names) - 1), n, CYAN))
+                return sep.join(out)
+            parts = []
+            if s.after:
+                parts.append("finish " + links(s.after, ", "))
+            if s.after_any:
+                parts.append("finish one of " + links(s.after_any, " / "))
+            if s.trader_short:
+                parts.append(f"finish {s.trader_short} more {html.escape(q.trader)} "
+                             f"quest{'s' if s.trader_short > 1 else ''}")
+            if s.level_short:
+                parts.append(f"reach level {q.need_level}")
+            why = QLabel(f"<span style='color:{MUTED}'>🔒 Locked: " + "; ".join(parts) + "</span>")
+            why.setStyleSheet("font-size: 12px;")
+            why.setWordWrap(True)
+            if names:
+                why.setToolTip("Click a quest name once you've done it")
+                why.linkActivated.connect(lambda href: self.toggled.emit(names[int(href)], True))
+            text.addWidget(why)
+        if q.other_reqs and not done:
+            text.addWidget(_label("Also has conditions the app can't check (see its wiki page)", DIM, 11))
+        text.addStretch(1)
+        left = QWidget()
+        left.setLayout(text)
+        left.setFixedWidth(330)
+        lay.addWidget(left)
+
+        tiles = FlowLayout(6)
+        for h in q.hand_ins:
+            if len(h.items) == 1:
+                t = ItemTile(db, state, ItemReq(h.items[0], h.count, True), size=40, compact=True)
+                t.changed.connect(self.changed)
+                tiles.addWidget(t)
+                continue
+            box = QFrame()
+            box.setObjectName("anyof")
+            box.setStyleSheet("#anyof { border: 1px dashed #3a3c3a; }")
+            g = QGridLayout(box)
+            g.setContentsMargins(4, 2, 4, 4)
+            g.setSpacing(4)
+            g.addWidget(_label(f"ANY ONE OF THESE ×{h.count}", DIM, 10), 0, 0, 1, 5)
+            for i, iid in enumerate(h.items):
+                t = ItemTile(db, state, ItemReq(iid, h.count, True),
+                             extra_tip=f"Hand in {h.count} of any one of these {len(h.items)} items", size=40,
+                             compact=True)
+                t.changed.connect(self.changed)
+                g.addWidget(t, 1 + i // 5, i % 5)
+            tiles.addWidget(box)
+        holder = QWidget()
+        holder.setLayout(tiles)
+        holder.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        right = QVBoxLayout()
+        right.addWidget(holder)
+        right.addStretch(1)
+        lay.addLayout(right, 1)
 
 
 class ScanStopRow(QFrame):
@@ -900,6 +1029,7 @@ class SearchPanel(QWidget):
     """A search box for any item in the game, with "can I sell it?" answers under it."""
     _icons_ready = Signal()
     _prices_ready = Signal(object)
+    quests_changed = Signal()  # a quest was ticked done (or not done) here
 
     def __init__(self, db: HideoutDb, state: State):
         super().__init__()
@@ -969,6 +1099,7 @@ class SearchPanel(QWidget):
         self.state.set_quest_done(name, done)
         self.state.save()
         self.refresh()
+        self.quests_changed.emit()
 
     def _new_search(self):
         self.refresh()
@@ -1134,6 +1265,10 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.station_area, "STATIONS")
         self.tabs.addTab(shop_tab, "SHOPPING LIST")
         self.tabs.addTab(self.scan_area, "TO SCAN")
+        self.tabs.addTab(self._make_quest_tab(), "QUESTS")
+        self._quests_dirty = True  # the quest tab is only built while it's showing
+        self.tabs.currentChanged.connect(lambda _: self._quests_dirty and self._build_quest_tab())
+        self.search.quests_changed.connect(self._rebuild_soon.start)
         root.addWidget(self.tabs, 1)
         self.setCentralWidget(central)
         self.toast = Toast()
@@ -1293,6 +1428,7 @@ class MainWindow(QMainWindow):
         sel = self._shop_stations()
         self._build_station_filter(sel)
         every_need = self.state.needs(self.db, later_lv)
+        self._hideout_fir = {n.item_id: n.total for n in every_need if n.fir}
         all_needs = self.state.needs(self.db, later_lv, sel) if sel else every_need
         needs = [n for n in all_needs if n.fir] if fir_only else all_needs
         known = [s for s in sts if self.state.level_of(s) is not None and s.id not in self.state.hidden]
@@ -1356,6 +1492,11 @@ class MainWindow(QMainWindow):
         self.tabs.setTabText(1, f"SHOPPING LIST ({len(missing)})")
         # To scan always covers every station (the station filter is for the shopping list)
         self._build_scan_tab([n for n in every_need if n.fir] if fir_only else every_need, unknown, fir_only)
+        if self.tabs.currentWidget() is self.quest_tab:
+            self._build_quest_tab()
+        else:  # build the quest widgets when the tab is opened; keep its count up to date now
+            self._quest_lists()
+            self._quests_dirty = True
         if self.search.box.text().strip():  # counts may have changed
             self.search.refresh()
 
@@ -1429,6 +1570,227 @@ class MainWindow(QMainWindow):
         lay.addStretch(1)
         _set_content(self.scan_area, w)
         self.tabs.setTabText(2, f"TO SCAN ({len(stops)})")
+
+    # ----- quests tab -----
+    def _make_quest_tab(self) -> QWidget:
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        lay.setContentsMargins(6, 8, 0, 0)
+        lay.setSpacing(4)
+        bar = QHBoxLayout()
+        bar.setSpacing(0)
+        bar.addWidget(_label("YOUR LEVEL  ", MUTED, 12))
+        self.level_box = QSpinBox()
+        self.level_box.setRange(0, 79)
+        self.level_box.setSpecialValueText("?")
+        self.level_box.setValue(self.state.player_level or 0)
+        self.level_box.setToolTip("Your PMC level: quests that need a higher level go to the locked ones.\n"
+                                  "? = don't check levels.")
+        self._level_timer = QTimer(self, singleShot=True, interval=400, timeout=self._player_level_changed)
+        self.level_box.valueChanged.connect(lambda _: self._level_timer.start())
+        bar.addWidget(self.level_box)
+        bar.addSpacing(8)
+        self.faction_box = QComboBox()
+        for value, text in (("Any", "Both sides"), ("USEC", "USEC"), ("BEAR", "BEAR")):
+            self.faction_box.addItem(text, value)
+        self.faction_box.setCurrentIndex(max(0, self.faction_box.findData(self.state.faction)))
+        self.faction_box.setToolTip("Your side: quests only the other side gets are left out")
+        self.faction_box.currentIndexChanged.connect(self._faction_changed)
+        bar.addWidget(self.faction_box)
+        bar.addSpacing(14)
+        # (the texts with their counts are set in rebuild)
+        self.quest_view_buttons = self._choice_buttons(bar, "quest_view", (
+            ("items", "", "The Found-in-Raid items your quests still take, added up"),
+            ("quests", "", "The quests that take Found-in-Raid items: tick the ones you've done")))
+        bar.addSpacing(14)
+        self.quest_locked = QPushButton("+ LOCKED QUESTS")
+        self.quest_locked.setObjectName("filter")
+        self.quest_locked.setCheckable(True)
+        self.quest_locked.setCursor(Qt.PointingHandCursor)
+        self.quest_locked.setToolTip("Off: only quests you can take now.\n"
+                                     "On: also the ones that unlock later (earlier quests or a higher level first).")
+        self.quest_locked.setChecked(bool(self.cfg.get("quest_show_locked")))
+        self.quest_locked.toggled.connect(lambda v: self._set_cfg("quest_show_locked", v))
+        bar.addWidget(self.quest_locked)
+        bar.addSpacing(14)
+        self.quest_filter = QLineEdit()
+        self.quest_filter.setPlaceholderText("Filter by quest or item name")
+        self.quest_filter.setClearButtonEnabled(True)
+        self.quest_filter.setStyleSheet(f"QLineEdit {{ background: {PANEL2}; border: 1px solid #3a3c3a; "
+                                        f"padding: 5px 8px; }} QLineEdit:focus {{ border-color: {CYAN}; }}")
+        self._quest_filter_timer = QTimer(self, singleShot=True, interval=200, timeout=self._build_quest_tab)
+        self.quest_filter.textChanged.connect(lambda _: self._quest_filter_timer.start())
+        bar.addWidget(self.quest_filter, 1)
+        bar.addSpacing(8)
+        lay.addLayout(bar)
+        self.quest_area = QScrollArea()
+        self.quest_area.setWidgetResizable(True)
+        self.quest_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        lay.addWidget(self.quest_area, 1)
+        self.quest_tab = tab
+        return tab
+
+    def _player_level_changed(self):
+        self.state.player_level = self.level_box.value() or None
+        self.state.save()
+        self.rebuild()
+
+    def _faction_changed(self):
+        self.state.faction = self.faction_box.currentData()
+        self.state.save()
+        self.rebuild()
+
+    def _toggle_quest(self, name: str, done: bool):
+        self.state.set_quest_done(name, done)
+        self.state.save()
+        self._rebuild_soon.start()
+
+    @Slot()
+    def on_quest_info(self):
+        """Newer unlock rules came from the wiki: read the quests again."""
+        self.db.load_quests()
+        self.rebuild()
+
+    def _quest_lists(self):
+        """(every quest with hand-ins, the ones counted, their items added up, "any of" hand-ins);
+        also puts the counts on the tab and buttons."""
+        sts = with_hand_ins(statuses(self.db, self.state))
+        show_locked = bool(self.cfg.get("quest_show_locked"))
+        todo = [s for s in sts if s.status == "available" or (show_locked and s.status == "locked")]
+        needs, groups = quest_needs(self.state, todo, self._hideout_fir)
+        n = sum(1 for x in needs if x.missing is None or x.missing > 0)
+        self.tabs.setTabText(3, f"QUESTS ({n})")
+        self.quest_view_buttons["items"].setText(f"ITEMS TO FIND ({n})")
+        self.quest_view_buttons["quests"].setText(f"QUEST LIST ({len(todo)})")
+        self.quest_view_buttons["quests" if self.cfg.get("quest_view") == "quests" else "items"].setChecked(True)
+        return sts, todo, needs, groups
+
+    def _quest_row(self, s: QuestStatus) -> QuestRow:
+        r = QuestRow(self.db, self.state, s)
+        r.changed.connect(self._rebuild_soon.start)
+        r.toggled.connect(self._toggle_quest)
+        return r
+
+    def _build_quest_tab(self):
+        self._quests_dirty = False
+        sts, todo, needs, groups = self._quest_lists()
+        flt = self.quest_filter.text().strip().casefold()
+
+        def match(s: QuestStatus) -> bool:
+            q = s.quest
+            return not flt or flt in q.name.casefold() or any(
+                flt in self.db.item_name(i).casefold() for h in q.hand_ins for i in h.items)
+
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 6, 6, 6)
+        lay.setSpacing(5)
+        n_avail = sum(1 for s in sts if s.status == "available")
+        locked = [s for s in sts if s.status == "locked"]
+        show_locked = bool(self.cfg.get("quest_show_locked"))
+        notes = []
+        if self.state.player_level is None:
+            notes.append("Set YOUR LEVEL above: quests you're too low for then wait with the locked ones.")
+        if not self.state.done_quests:
+            notes.append("Tick the quests you've already handed in on the QUEST LIST: the quests after them unlock.")
+        notes.append(f"<span style='color:{DIM}'>Unlock rules come from tarkov.dev and the Tarkov wiki. "
+                     "Trader reputation, story chapters and Scav karma aren't checked.</span>")
+        which = f"the <b>{n_avail}</b> quests you can take now" + (
+            f" and the <b>{len(locked)}</b> locked ones" if show_locked else "")
+
+        if self.cfg.get("quest_view") == "quests":
+            head = f"Quests that take Found-in-Raid items: <b>{n_avail}</b> you can take now"
+            head += f", <b>{len(locked)}</b> locked, <b>{sum(1 for s in sts if s.status == 'done')}</b> done."
+            self._quest_header(lay, head, notes)
+            avail = [s for s in sts if s.status == "available" and match(s)]
+            for s in avail:
+                lay.addWidget(self._quest_row(s))
+            if not avail:
+                lay.addWidget(_label("No quest matches the filter." if flt else
+                                     "No quest you can take now takes Found-in-Raid items.", MUTED, 13))
+            if show_locked:
+                shown = [s for s in locked if match(s)]
+                if shown:
+                    lay.addWidget(_label(f"LOCKED ({len(shown)})", DIM, 12))
+                for s in shown:
+                    lay.addWidget(self._quest_row(s))
+            elif locked:
+                lay.addWidget(_label(f"{len(locked)} locked quests not shown: turn on + LOCKED QUESTS to see "
+                                     "them.", DIM, 12))
+            self._done_chips(lay, [s for s in sts if s.status == "done" and match(s)])
+        else:
+            missing = [n for n in needs if n.missing is None or n.missing > 0]
+            self._quest_header(lay, f"<b>{len(missing)}</b> different Found-in-Raid items still needed for {which}.",
+                               notes)
+            self._quest_items(lay, needs, flt)
+            group_quests = list({id(s): s for s, _ in groups if match(s)}.values())
+            if group_quests:
+                lay.addWidget(_label("QUESTS THAT TAKE ANY ONE OF SEVERAL ITEMS", DIM, 12))
+                for s in group_quests:
+                    lay.addWidget(self._quest_row(s))
+        lay.addStretch(1)
+        _set_content(self.quest_area, w)
+
+    def _quest_header(self, lay: QVBoxLayout, head: str, notes: list[str]):
+        hdr = QLabel(head + "".join(f"<br>{n}" for n in notes))
+        hdr.setWordWrap(True)
+        hdr.setStyleSheet(f"color: {MUTED}; font-size: 13px; padding: 4px 2px 8px 2px;")
+        lay.addWidget(hdr)
+
+    def _quest_items(self, lay: QVBoxLayout, needs: list[Need], flt: str):
+        """The single-item hand-ins added up, as shopping-list rows or cells."""
+        if flt:
+            needs = [n for n in needs if flt in self.db.item_name(n.item_id).casefold()
+                     or any(flt in s.quest.name.casefold() for s, _ in n.quests)]
+        grid = self.cfg.get("shopping_view") == "grid"
+
+        def uses(n: Need, sep: str) -> str:
+            parts = [f"{html.escape(s.quest.name)}{' (locked)' if s.status == 'locked' else ''} "
+                     f"<span style='color:{DIM}'>×{c}</span>" for s, c in n.quests]
+            if n.hideout:
+                parts.append(f"<span style='color:{GOLD}'>your hideout also needs {n.hideout} Found in Raid</span>")
+            return sep.join(parts)
+
+        def add(items: list[Need]):
+            holder = flow = None
+            if grid:
+                holder, flow = QWidget(), FlowLayout(5)
+                holder.setLayout(flow)
+                lay.addWidget(holder)
+            for n in items:
+                w = ShoppingCell(self.db, self.state, n, uses(n, "<br>")) if grid else \
+                    ShoppingRow(self.db, self.state, n, uses(n, " · "))
+                w.changed.connect(self._rebuild_soon.start)
+                (flow.addWidget if grid else lay.addWidget)(w)
+
+        def sort_key(n: Need):
+            rng = n.missing_range
+            return (rng is None, -(rng[0] if rng else n.total), self.db.item_name(n.item_id))
+        add(sorted((n for n in needs if n.missing is None or n.missing > 0), key=sort_key))
+        have_all = [n for n in needs if n.missing == 0]
+        if have_all:
+            lay.addWidget(_label(f"ALREADY HAVE ENOUGH ({len(have_all)})", DIM, 12))
+            add(sorted(have_all, key=lambda n: self.db.item_name(n.item_id)))
+
+    def _done_chips(self, lay: QVBoxLayout, done: list[QuestStatus]):
+        if not done:
+            return
+        lay.addWidget(_label(f"DONE ({len(done)})", DIM, 12))
+        holder, flow = QWidget(), FlowLayout(4)
+        holder.setLayout(flow)
+        holder.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        for s in sorted(done, key=lambda s: s.quest.name):
+            b = QPushButton(f"✓ {s.quest.name}")
+            b.setObjectName("chip")
+            if s.implied:
+                b.setEnabled(False)
+                b.setToolTip("Counted as done because a quest after it is marked done")
+            else:
+                b.setCursor(Qt.PointingHandCursor)
+                b.setToolTip("Click to count it as not done again")
+                b.clicked.connect(lambda _=False, n=s.quest.name: self._toggle_quest(n, False))
+            flow.addWidget(b)
+        lay.addWidget(holder)
 
     def _focus(self, sid: str):
         """Highlight a station and bring it into view on the next rebuild."""
@@ -1576,6 +1938,7 @@ def main() -> int:
     fetcher.moveToThread(icon_thread)
     icon_thread.started.connect(fetcher.run)
     fetcher.got_new.connect(win.rebuild)
+    fetcher.quests_updated.connect(win.on_quest_info)
     fetcher.finished.connect(icon_thread.quit)
     icon_thread.start()
 
