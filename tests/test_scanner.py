@@ -64,6 +64,17 @@ def test_station_not_built_yet(db, scanner, h):
                    "Weapon Rack": 0, "Gear Rack": 1}
 
 
+def test_million_roubles_and_faint_tile_frames(db, scanner):
+    """1 200 000/1 200 000: the plain OCR passes drop the middle "200" of the bold have-count, and only
+    one tile frame shows, so the count row has to be found from the text."""
+    res = scanner.scan(cv2.imread(str(FIX / "gear_rack_roubles.jpg")))
+    assert res.station.name == "Gear Rack"
+    assert res.target_level == 3
+    assert names(db, res) == {"Roubles": 1200000, "Ratchet wrench": 1, "Body armor repair kit": 1,
+                              'Set of files "Master"': 1, "KEKTAPE duct tape": 4, "Cordura polyamide fabric": 9,
+                              "Energy-saving lamp": 15, "Metal spare parts": 15}
+
+
 ROWS = [  # (station, level being built, box in station_rows.webp, expected have counts)
     ("Lavatory", 3, (440, 25, 1113, 125),
      {"Xenomorph sealing foam": 1, "Corrugated hose": 0, "Pressure gauge": 0, "Toolset": 1}),

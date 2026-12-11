@@ -351,6 +351,12 @@ def counts_in_lines(lines: list[Line]) -> list[CountRead]:
     return out
 
 
+def _without_a_group(n: int) -> set[int]:
+    """n with one of its 3-digit groups left out: 1 200 000 -> {1000, 1200} (the first group stays)."""
+    groups = f"{n:,}".split(",")
+    return {int("".join(groups[:i] + groups[i + 1:])) for i in range(1, len(groups))}
+
+
 def _vote(reads: list[CountRead], valid_needs: set[int]) -> list[CountRead]:
     """Several OCR passes read the same spot; keep one answer per spot, the one most passes agree
     on (reads whose "need" isn't a real requirement count for nothing)."""
@@ -370,7 +376,13 @@ def _vote(reads: list[CountRead], valid_needs: set[int]) -> list[CountRead]:
         tally: dict[tuple[int, int], list[CountRead]] = {}
         for r in ok:
             tally.setdefault((r.have, r.need), []).append(r)
-        out.append(max(tally.values(), key=len)[0])
+
+        # OCR drops a whole digit group of a big number ("1 200 000" read as "1 000") but doesn't
+        # add one: such a read also counts for the full number
+        def votes(key):
+            have, need = key
+            return len(tally[key]) + sum(len(tally.get((h, need), ())) for h in _without_a_group(have))
+        out.append(tally[max(tally, key=votes)][0])
     return sorted(out, key=lambda r: (round(r.y / max(r.h, 1) / 3), r.x))
 
 
@@ -551,18 +563,31 @@ class Scanner:
             ocr_into(src, x0, y0, (2.0, 3.0))
         # 2) the row of counts under the icons, cleaned up and re-laid as one tidy line of text
         #    (Windows OCR skips short bits of text floating on a busy background)
-        tiles = find_tiles(region)
-        done_bands: list[int] = []
-        for band_y in sorted({ty + th for tx, ty, tw, th in tiles}):
-            size = max(tw for tx, ty, tw, th in tiles if ty + th == band_y)
-            by0, by1 = band_y, min(region.shape[0], band_y + int(0.5 * size))
-            if by1 - by0 < 6 or any(abs(band_y - b) < size // 3 for b in done_bands):
-                continue
-            done_bands.append(band_y)
+        def band_into(by0, by1):
             for c in self._read_band(region[by0:by1]):
                 c.x += x0
                 c.y += y0 + by0
                 reads.extend([c, c])  # cleaner than the other passes: counts double in the vote
+
+        tiles = find_tiles(region)
+        done_bands: list[tuple[int, int]] = []
+        for band_y in sorted({ty + th for tx, ty, tw, th in tiles}):
+            size = max(tw for tx, ty, tw, th in tiles if ty + th == band_y)
+            by0, by1 = band_y, min(region.shape[0], band_y + int(0.5 * size))
+            if by1 - by0 < 6 or any(abs(band_y - b) < size // 3 for b, _ in done_bands):
+                continue
+            done_bands.append((by0, by1))
+            band_into(by0, by1)
+        # Tile frames can be too faint to find (then a band may cut through the text): also read a
+        # band on every row where the passes above found counts, unless one already covers it well.
+        for r in sorted(reads, key=lambda r: r.y):
+            ty0, ty1 = int(r.y - y0), int(r.y - y0 + r.h)
+            pad = max(3, int(r.h))
+            if any(b0 <= ty0 - pad // 3 and b1 >= ty1 + pad // 3 for b0, b1 in done_bands):
+                continue
+            by0, by1 = max(0, ty0 - pad), min(region.shape[0], ty1 + pad)
+            done_bands.append((by0, by1))
+            band_into(by0, by1)
         reads = _vote(reads, {q.count for q in reqs})
         self._assign(img, reqs, reads, res)
 
