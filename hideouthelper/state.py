@@ -69,6 +69,8 @@ class State:
         self.done_quests: set[str] = set()        # quest names you've finished (marked in the search)
         self.player_level: int | None = None      # your level, for the quest list (None = not set)
         self.faction = "Any"                      # "USEC"/"BEAR": your side, for the quest list
+        self.trader_ll: dict[str, int] = {}       # trader name -> your loyalty level with them (not set = unknown)
+        self.reputation: dict[str, float] = {}    # trader name -> your reputation ("Fence" = Scav karma)
         if path.exists():
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
@@ -80,6 +82,8 @@ class State:
                 player_level = raw.get("player_level")
                 player_level = None if player_level is None else int(player_level)
                 faction = str(raw.get("faction", "Any"))
+                trader_ll = {str(k): int(v) for k, v in (raw.get("trader_ll") or {}).items()}
+                reputation = {str(k): float(v) for k, v in (raw.get("reputation") or {}).items()}
             except (ValueError, TypeError, AttributeError, KeyError, OSError) as e:
                 self._keep_unreadable(e)
             else:
@@ -87,6 +91,7 @@ class State:
                 self.upgrading, self.done_quests = upgrading, done_quests
                 self.player_level = player_level
                 self.faction = faction if faction in ("USEC", "BEAR") else "Any"
+                self.trader_ll, self.reputation = trader_ll, reputation
 
     def _keep_unreadable(self, err: Exception) -> None:
         """A state.json that can't be read is copied aside before the next save replaces it, so the
@@ -104,7 +109,8 @@ class State:
         write_atomic(self.path, json.dumps({"levels": self.levels, "have": self.have, "hidden": sorted(self.hidden),
                                             "upgrading": sorted(self.upgrading),
                                             "done_quests": sorted(self.done_quests),
-                                            "player_level": self.player_level, "faction": self.faction}, indent=1))
+                                            "player_level": self.player_level, "faction": self.faction,
+                                            "trader_ll": self.trader_ll, "reputation": self.reputation}, indent=1))
 
     # ----- reads -----
     def level_of(self, st: Station) -> int | None:

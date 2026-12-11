@@ -16,13 +16,13 @@ import mss
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QFont, QIcon, QImage, QPainter, QPixmap
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout,
-                               QHBoxLayout, QLabel, QLayout, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
+                               QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
                                QScrollArea, QSizePolicy, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
 from . import data
 from .data import CURRENCIES, HideoutDb, ItemReq, Station, format_count, format_money
-from .quests import QuestStatus, quest_needs, statuses, with_hand_ins
+from .quests import QuestStatus, quest_needs, reputation_text, statuses, with_hand_ins
 from .state import Need, State, sell_advice
 
 log = logging.getLogger(__name__)
@@ -38,6 +38,7 @@ DEFAULT_CONFIG = {
     "shopping_stations": [],   # station ids the shopping list is narrowed to (empty = all)
     "quest_view": "items",     # Quests tab: "items" (what to find) or "quests" (the quest list)
     "quest_show_locked": False,  # also list quests you can't take yet
+    "quest_traders_open": False,  # show the trader loyalty level / Scav karma boxes
     "toast": True,          # small message over the game after each scan
     "sound": True,
 }
@@ -47,6 +48,7 @@ BG, PANEL, PANEL2 = "#0b0c0c", "#141615", "#1b1d1c"
 TEXT, MUTED, DIM = "#d6d3c2", "#8d8b80", "#5d5c55"
 CYAN, RED, GREEN, GOLD = "#9fd8e3", "#e0483e", "#7fc97f", "#d9b45a"
 FONT = "Bahnschrift"
+KARMA_UNSET = -8.0  # the Scav karma box's lowest value, shown as "?" (karma goes from -7 to +6)
 
 STYLE = f"""
 QWidget {{ background: {BG}; color: {TEXT}; font-family: '{FONT}'; font-size: 13px; }}
@@ -66,9 +68,9 @@ QPushButton#stfilter:checked {{ background: #22383c; border-color: {CYAN}; }}
 QPushButton#stfilter[maxed="true"] {{ background: transparent; border-color: #232523; }}
 QPushButton#tick {{ padding: 0; font-size: 16px; color: {GREEN}; }}
 QPushButton#chip {{ padding: 2px 8px; color: {MUTED}; font-size: 12px; }}
-QSpinBox {{ background: {PANEL2}; border: 1px solid #333; padding: 3px 4px; }}
+QSpinBox, QDoubleSpinBox {{ background: {PANEL2}; border: 1px solid #333; padding: 3px 4px; }}
 QCheckBox {{ color: {MUTED}; spacing: 6px; }}
-QPushButton:focus, QComboBox:focus, QSpinBox:focus {{ border: 1px solid {GOLD}; outline: none; }}
+QPushButton:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{ border: 1px solid {GOLD}; outline: none; }}
 QCheckBox:focus {{ color: {GOLD}; }}
 QToolTip {{ background: #222; color: {TEXT}; border: 1px solid #555; }}
 QScrollBar:vertical {{ background: {BG}; width: 10px; }}
@@ -730,6 +732,8 @@ class QuestRow(QFrame):
             tags += f"  <span style='color:{GOLD}; font-size: 11px;'>KAPPA</span>"
         if q.faction != "Any":
             tags += f"  <span style='color:{CYAN}; font-size: 11px;'>{q.faction} ONLY</span>"
+        if q.story:
+            tags += f"  <span style='color:{CYAN}; font-size: 11px;'>STORY</span>"
         name = QLabel(_link("wiki", q.name, MUTED if locked else TEXT) + tags)
         name.setStyleSheet("font-size: 15px;")
         name.setWordWrap(True)
@@ -759,8 +763,10 @@ class QuestRow(QFrame):
             if s.trader_short:
                 parts.append(f"finish {s.trader_short} more {html.escape(q.trader)} "
                              f"quest{'s' if s.trader_short > 1 else ''}")
+            parts += [f"reach {html.escape(t)} loyalty level {ll}" for t, ll in s.trader_low]
+            parts += [html.escape(reputation_text(*r)) for r in s.rep_short]
             if s.level_short:
-                parts.append(f"reach level {q.need_level}")
+                parts.append(f"reach level {s.need_level}")
             why = QLabel(f"<span style='color:{MUTED}'>🔒 Locked: " + "; ".join(parts) + "</span>")
             why.setStyleSheet("font-size: 12px;")
             why.setWordWrap(True)
@@ -768,8 +774,19 @@ class QuestRow(QFrame):
                 why.setToolTip("Click a quest name once you've done it")
                 why.linkActivated.connect(lambda href: self.toggled.emit(names[int(href)], True))
             text.addWidget(why)
-        if q.other_reqs and not done:
-            text.addWidget(_label("Also has conditions the app can't check (see its wiki page)", DIM, 11))
+        if not done:
+            notes = []
+            if q.story:
+                notes.append("Unlocks in a story chapter, which the app can't see: always shown")
+            if q.edition:
+                notes.append(f"Only for owners of the {q.edition} edition")
+            notes += [f"Needs {reputation_text(*r)}: enter yours under TRADERS to check it" for r in s.unchecked]
+            if q.other_reqs:
+                notes.append("Also has conditions the app can't check (see its wiki page)")
+            for n in notes:
+                note = _label(n, DIM, 11)
+                note.setWordWrap(True)
+                text.addWidget(note)
         text.addStretch(1)
         left = QWidget()
         left.setLayout(text)
@@ -1597,6 +1614,15 @@ class MainWindow(QMainWindow):
         self.faction_box.setToolTip("Your side: quests only the other side gets are left out")
         self.faction_box.currentIndexChanged.connect(self._faction_changed)
         bar.addWidget(self.faction_box)
+        bar.addSpacing(8)
+        self.traders_button = QPushButton("TRADERS")
+        self.traders_button.setObjectName("filter")
+        self.traders_button.setCheckable(True)
+        self.traders_button.setCursor(Qt.PointingHandCursor)
+        self.traders_button.setToolTip("Enter your trader loyalty levels and Scav karma, so quests that need\n"
+                                       "more go to the locked ones")
+        self.traders_button.setChecked(bool(self.cfg.get("quest_traders_open")))
+        bar.addWidget(self.traders_button)
         bar.addSpacing(14)
         # (the texts with their counts are set in rebuild)
         self.quest_view_buttons = self._choice_buttons(bar, "quest_view", (
@@ -1608,7 +1634,8 @@ class MainWindow(QMainWindow):
         self.quest_locked.setCheckable(True)
         self.quest_locked.setCursor(Qt.PointingHandCursor)
         self.quest_locked.setToolTip("Off: only quests you can take now.\n"
-                                     "On: also the ones that unlock later (earlier quests or a higher level first).")
+                                     "On: also the ones that unlock later (earlier quests, a higher level or\n"
+                                     "trader loyalty level first).")
         self.quest_locked.setChecked(bool(self.cfg.get("quest_show_locked")))
         self.quest_locked.toggled.connect(lambda v: self._set_cfg("quest_show_locked", v))
         bar.addWidget(self.quest_locked)
@@ -1623,12 +1650,63 @@ class MainWindow(QMainWindow):
         bar.addWidget(self.quest_filter, 1)
         bar.addSpacing(8)
         lay.addLayout(bar)
+        strip = self._make_trader_strip()
+        strip.setVisible(self.traders_button.isChecked())
+        self.traders_button.toggled.connect(lambda v: (strip.setVisible(v), self.cfg.update(quest_traders_open=v),
+                                                       save_config(self.cfg)))
+        lay.addWidget(strip)
         self.quest_area = QScrollArea()
         self.quest_area.setWidgetResizable(True)
         self.quest_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         lay.addWidget(self.quest_area, 1)
         self.quest_tab = tab
         return tab
+
+    def _make_trader_strip(self) -> QWidget:
+        """Your loyalty level with each trader whose level a quest needs, and your Scav karma (? = not entered)."""
+        strip = QWidget()
+        row = QHBoxLayout(strip)
+        row.setContentsMargins(0, 2, 8, 2)
+        row.setSpacing(0)
+        used = {t for q in self.db.quests.values() for t, _ in q.trader_levels}
+        traders = [t for t in dict.fromkeys(self.db.trader_names.values()) if t in used]
+        self.trader_boxes: dict[str, QSpinBox] = {}
+        timer = QTimer(self, singleShot=True, interval=400, timeout=self._traders_changed)
+        for t in traders:
+            box = QSpinBox()
+            box.setRange(0, max((ll for (n, ll) in self.db.trader_ll if n == t), default=4))
+            box.setSpecialValueText("?")
+            box.setValue(self.state.trader_ll.get(t, 0))
+            box.setToolTip(f"Your loyalty level with {t}. ? = not entered: the quest list then goes by\n"
+                           "the player level that loyalty level needs.")
+            box.valueChanged.connect(lambda _: timer.start())
+            row.addWidget(_label(f"{t.upper()} ", MUTED, 11))
+            row.addWidget(box)
+            row.addSpacing(10)
+            self.trader_boxes[t] = box
+        row.addSpacing(6)
+        row.addWidget(_label("SCAV KARMA ", MUTED, 11))
+        self.karma_box = QDoubleSpinBox()
+        self.karma_box.setRange(KARMA_UNSET, 6.0)
+        self.karma_box.setDecimals(2)
+        self.karma_box.setSingleStep(0.1)
+        self.karma_box.setSpecialValueText("?")
+        self.karma_box.setValue(self.state.reputation.get(data.FENCE, KARMA_UNSET))
+        self.karma_box.setToolTip("Your Scav karma (Fence reputation), for Fence's quests.\n? = not entered.")
+        self.karma_box.valueChanged.connect(lambda _: timer.start())
+        row.addWidget(self.karma_box)
+        row.addStretch(1)
+        return strip
+
+    def _traders_changed(self):
+        self.state.trader_ll = {t: b.value() for t, b in self.trader_boxes.items() if b.value()}
+        karma = self.karma_box.value()
+        if karma <= KARMA_UNSET:
+            self.state.reputation.pop(data.FENCE, None)
+        else:
+            self.state.reputation[data.FENCE] = round(karma, 2)
+        self.state.save()
+        self.rebuild()
 
     def _player_level_changed(self):
         self.state.player_level = self.level_box.value() or None
@@ -1656,7 +1734,7 @@ class MainWindow(QMainWindow):
         also puts the counts on the tab and buttons."""
         sts = with_hand_ins(statuses(self.db, self.state))
         show_locked = bool(self.cfg.get("quest_show_locked"))
-        todo = [s for s in sts if s.status == "available" or (show_locked and s.status == "locked")]
+        todo = [s for s in sts if s.status != "done" and (show_locked or self._shown_always(s))]
         needs, groups = quest_needs(self.state, todo, self._hideout_fir)
         n = sum(1 for x in needs if x.missing is None or x.missing > 0)
         self.tabs.setTabText(3, f"QUESTS ({n})")
@@ -1664,6 +1742,11 @@ class MainWindow(QMainWindow):
         self.quest_view_buttons["quests"].setText(f"QUEST LIST ({len(todo)})")
         self.quest_view_buttons["quests" if self.cfg.get("quest_view") == "quests" else "items"].setChecked(True)
         return sts, todo, needs, groups
+
+    @staticmethod
+    def _shown_always(s: QuestStatus) -> bool:
+        """Quests you can take now, and story quests (the app can't see how far your story is)."""
+        return s.status == "available" or (s.status == "locked" and s.quest.story)
 
     def _quest_row(self, s: QuestStatus) -> QuestRow:
         r = QuestRow(self.db, self.state, s)
@@ -1686,7 +1769,7 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(0, 6, 6, 6)
         lay.setSpacing(5)
         n_avail = sum(1 for s in sts if s.status == "available")
-        locked = [s for s in sts if s.status == "locked"]
+        locked = [s for s in sts if s.status == "locked" and not self._shown_always(s)]
         show_locked = bool(self.cfg.get("quest_show_locked"))
         notes = []
         if self.state.player_level is None:
@@ -1694,7 +1777,8 @@ class MainWindow(QMainWindow):
         if not self.state.done_quests:
             notes.append("Tick the quests you've already handed in on the QUEST LIST: the quests after them unlock.")
         notes.append(f"<span style='color:{DIM}'>Unlock rules come from tarkov.dev and the Tarkov wiki. "
-                     "Trader reputation, story chapters and Scav karma aren't checked.</span>")
+                     "Trader loyalty levels and Scav karma count once you enter them under TRADERS; "
+                     "story quests are always shown.</span>")
         which = f"the <b>{n_avail}</b> quests you can take now" + (
             f" and the <b>{len(locked)}</b> locked ones" if show_locked else "")
 
@@ -1702,7 +1786,7 @@ class MainWindow(QMainWindow):
             head = f"Quests that take Found-in-Raid items: <b>{n_avail}</b> you can take now"
             head += f", <b>{len(locked)}</b> locked, <b>{sum(1 for s in sts if s.status == 'done')}</b> done."
             self._quest_header(lay, head, notes)
-            avail = [s for s in sts if s.status == "available" and match(s)]
+            avail = [s for s in sts if self._shown_always(s) and match(s)]
             for s in avail:
                 lay.addWidget(self._quest_row(s))
             if not avail:

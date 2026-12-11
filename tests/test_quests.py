@@ -1,7 +1,7 @@
 """Quest unlocking, done quests and the Found-in-Raid items quests still need."""
 from types import SimpleNamespace
 
-from hideouthelper.data import HandIn, ItemReq, Quest, parse_quest_page
+from hideouthelper.data import HandIn, ItemReq, Quest, parse_quest_page, parse_requirements
 from hideouthelper.quests import all_done, quest_needs, statuses, with_hand_ins
 from hideouthelper.state import State
 
@@ -99,6 +99,72 @@ def test_player_level_and_faction_are_saved(tmp_path):
     state.save()
     again = State(tmp_path / "s.json")
     assert (again.player_level, again.faction) == (23, "BEAR")
+
+
+def trader_db():
+    """K needs Jaeger LL2 (player level 15) and Skier LL3 (player level 26); S needs Scav karma +3."""
+    db = fake_db(Quest("k", "K", "Jaeger", 10, trader_levels=[("Jaeger", 2), ("Skier", 3)], need_level=26),
+                 Quest("s", "S", "Fence", 0, reputation=[("Fence", ">=", 3.0)]),
+                 Quest("w", "W", "Fence", 0, reputation=[("Fence", "<=", -1.0)]))
+    db.trader_ll = {("Jaeger", 2): 15, ("Skier", 3): 26}
+    return db
+
+
+def test_trader_loyalty_levels(tmp_path):
+    db, state = trader_db(), State(tmp_path / "s.json")
+    state.player_level = 20
+    s = statuses(db, state)["K"]                 # nothing entered: goes by the level Skier LL3 needs
+    assert s.status == "locked" and s.why_locked == ["reach level 26"]
+    state.trader_ll = {"Skier": 3}               # Skier entered: only Jaeger LL2's level 15 is left
+    assert statuses(db, state)["K"].status == "available"
+    state.trader_ll = {"Skier": 2, "Jaeger": 4}
+    s = statuses(db, state)["K"]
+    assert s.status == "locked" and s.why_locked == ["reach Skier loyalty level 3"]
+    state.player_level = 5
+    assert statuses(db, state)["K"].why_locked == ["reach Skier loyalty level 3", "reach level 10"]
+
+
+def test_scav_karma(tmp_path):
+    db, state = trader_db(), State(tmp_path / "s.json")
+    sts = statuses(db, state)                    # not entered: not checked, but noted
+    assert sts["S"].status == "available" and sts["S"].unchecked == [("Fence", ">=", 3.0)]
+    state.reputation = {"Fence": 2.5}
+    sts = statuses(db, state)
+    assert sts["S"].status == "locked" and sts["S"].why_locked == ["Scav karma at least +3"]
+    assert sts["W"].why_locked == ["Scav karma -1 or lower"]
+    state.reputation = {"Fence": -1.0}
+    sts = statuses(db, state)
+    assert sts["S"].status == "locked" and sts["W"].status == "available"
+
+
+def test_trader_levels_and_karma_are_saved(tmp_path):
+    state = State(tmp_path / "s.json")
+    state.trader_ll, state.reputation = {"Prapor": 3}, {"Fence": -0.5}
+    state.save()
+    again = State(tmp_path / "s.json")
+    assert (again.trader_ll, again.reputation) == ({"Prapor": 3}, {"Fence": -0.5})
+
+
+def test_parse_requirements_section():
+    page = """{{Infobox quest
+|previous =[[Collector#Requirements|See requirements]]
+}}
+==Requirements==
+* Reach Loyalty Level 4 with [[Prapor]], [[Therapist]] and [[Jaeger]].
+* [[Scavs#Scav karma|Scav karma]] of at least +3
+==Objectives==
+* Hand over [[Old firesteel]]"""
+    r = parse_requirements(page)
+    assert r["traders"] == [["Prapor", 4], ["Therapist", 4], ["Jaeger", 4]]
+    assert r["karma"] == [">=", 3.0] and not r["story"] and not r["edition"]
+    r = parse_requirements("==Requirements==\n* [[Scavs#Scav karma|Scav karma]] of -1\n")
+    assert r["karma"] == ["<=", -1.0]
+    r = parse_requirements("==Requirements==\n* Hand over the hard drives on [[Icebreaker]] to [[Mechanic]] in "
+                           "the [[Boreas]] story chapter.\n")
+    assert r["story"] and r["karma"] is None
+    r = parse_requirements('==Requirements==\nThis quest is only available to buyers of the "Edge of Darkness" '
+                           "edition of the game.\n")
+    assert r["edition"] == "Edge of Darkness"
 
 
 def test_parse_quest_wiki_page():

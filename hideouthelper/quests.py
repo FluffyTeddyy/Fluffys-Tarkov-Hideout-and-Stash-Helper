@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .data import HandIn, HideoutDb, ItemReq, Quest
+from .data import FENCE, HandIn, HideoutDb, ItemReq, Quest
 from .state import Need, State
 
 FACTIONS = ("Any", "USEC", "BEAR")
@@ -36,6 +36,10 @@ class QuestStatus:
     after_any: list[str] = field(default_factory=list)  # or: one of these quests still to do
     level_short: bool = False                          # your level is too low for it
     trader_short: int = 0                              # how many more of its trader's quests to do first
+    need_level: int = 0                                # player level it needs (see statuses())
+    trader_low: list[tuple[str, int]] = field(default_factory=list)  # loyalty levels you still need
+    rep_short: list[tuple[str, str, float]] = field(default_factory=list)  # reputation it needs, not met
+    unchecked: list[tuple[str, str, float]] = field(default_factory=list)  # reputation you haven't entered
 
     @property
     def why_locked(self) -> list[str]:
@@ -47,9 +51,23 @@ class QuestStatus:
             out.append("finish one of " + " / ".join(self.after_any))
         if self.trader_short:
             out.append(f"finish {self.trader_short} more {q.trader} quest{'s' if self.trader_short > 1 else ''}")
+        out += [f"reach {t} loyalty level {ll}" for t, ll in self.trader_low]
+        out += [reputation_text(*r) for r in self.rep_short]
         if self.level_short:
-            out.append(f"reach level {q.need_level}")
+            out.append(f"reach level {self.need_level}")
         return out
+
+
+def reputation_text(trader: str, how: str, value: float) -> str:
+    """("Fence", ">=", 3) -> "Scav karma at least +3"."""
+    what = "Scav karma" if trader == FENCE else f"{trader} reputation"
+    v = f"{value:+g}"
+    return {">=": f"{what} at least {v}", ">": f"{what} above {v}", "<": f"{what} below {v}",
+            "<=": f"{what} {v} or lower"}.get(how, f"{what} {how} {v}")
+
+
+COMPARE = {">=": lambda a, b: a >= b, ">": lambda a, b: a > b, "<=": lambda a, b: a <= b,
+           "<": lambda a, b: a < b, "=": lambda a, b: a == b, "==": lambda a, b: a == b}
 
 
 def for_faction(q: Quest, faction: str) -> bool:
@@ -57,9 +75,11 @@ def for_faction(q: Quest, faction: str) -> bool:
 
 
 def statuses(db: HideoutDb, state: State) -> dict[str, QuestStatus]:
-    """Every quest of your side with what keeps it locked. Trader loyalty levels count only through
-    the player level they need (Quest.need_level): the app doesn't know your reputation."""
+    """Every quest of your side with what keeps it locked. A trader loyalty level you entered
+    (state.trader_ll) is checked as it is; one you didn't counts through the player level it needs.
+    Reputation (Scav karma for Fence) is checked only once you've entered it."""
     done = all_done(db, state)
+    trader_ll = getattr(db, "trader_ll", {})
     level, faction = state.player_level, state.faction
     out: dict[str, QuestStatus] = {}
     per_trader: dict[str, int] = {}
@@ -84,10 +104,20 @@ def statuses(db: HideoutDb, state: State) -> dict[str, QuestStatus]:
                     after.append(r)
             any_of = [r for r in q.one_of if r in db.quests and for_faction(db.quests[r], faction)]
             after_any = [] if not any_of or any(r in done for r in any_of) else any_of
-            short = level is not None and q.need_level > level
+            need = q.need_level
+            if any(t in state.trader_ll for t, _ in q.trader_levels):
+                need = max([q.min_level] + [trader_ll.get(tl, 0) for tl in q.trader_levels
+                                            if tl[0] not in state.trader_ll])
+            trader_low = [(t, ll) for t, ll in q.trader_levels if t in state.trader_ll and state.trader_ll[t] < ll]
+            rep_short = [r for r in q.reputation if r[0] in state.reputation
+                         and not COMPARE.get(r[1], COMPARE[">="])(state.reputation[r[0]], r[2])]
+            unchecked = [r for r in q.reputation if r[0] not in state.reputation]
+            short = level is not None and need > level
             trader = max(0, q.trader_quests - per_trader.get(q.trader, 0))
-            s = QuestStatus(q, "locked" if after or after_any or short or trader else "available", after=after,
-                            after_any=after_any, level_short=short, trader_short=trader)
+            locked = after or after_any or short or trader or trader_low or rep_short
+            s = QuestStatus(q, "locked" if locked else "available", after=after, after_any=after_any,
+                            level_short=short, trader_short=trader, need_level=need, trader_low=trader_low,
+                            rep_short=rep_short, unchecked=unchecked)
         out[name] = s
         return s
 

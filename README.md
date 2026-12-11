@@ -62,7 +62,8 @@ Click station icons to see only what *those* stations need. Stations at max leve
 The **Quests** tab adds up every item your quests still want handed in *Found in Raid*, like the
 hideout shopping list. Tick the quests you've done and set your level: it follows the quest chain,
 so only the quests you can take now count, not ones at the end of the game. The quests before a
-quest you tick count as done too.
+quest you tick count as done too. Enter your trader loyalty levels and Scav karma under **Traders**
+to have those checked as well.
 
 ### Reads the game for you: press F9
 
@@ -164,7 +165,10 @@ In the window:
   several items are listed below it. **Quest list** shows each quest with its items: tick the box
   once you've handed it in. Locked quests say what's missing ("finish Textile - Part 1", "reach
   level 42"); click a quest named there to mark it done. **+ Locked quests** counts them too.
-  Click a quest's name to open its wiki page; click a quest under *Done* to undo it.
+  **Traders** opens a row where you enter each trader's loyalty level and your Scav karma (leave
+  "?" for ones you don't want checked). Quests that unlock in a story chapter are always shown,
+  since the app can't see the story. Click a quest's name to open its wiki page; click a quest
+  under *Done* to undo it.
 - **Upgrades in progress**: when a scan sees "Upgrading" (on the window or in the station bar), that
   station counts as the level being built, since its items are already handed in. It gets an
   "Upgrading" tag, and To scan lists it under *When done upgrading*. Setting the level by hand
@@ -197,8 +201,9 @@ Tested at 1920×1080, 1920×1200, 2560×1440 and 3840×2160. The game has to be 
 **Does it track quests?**
 Only the quests that need items handed in *Found in Raid*, so you know what to keep. It can't see
 which quests you've finished: tick them on the **Quests** tab (or click a quest in the search results).
-Which quest unlocks which comes from tarkov.dev and the Tarkov wiki; trader reputation, story chapters
-and Scav karma aren't checked, so a few quests may show as open a little early.
+Which quest unlocks which comes from tarkov.dev and the Tarkov wiki. Trader loyalty levels and Scav
+karma are checked once you enter them under **Traders**; quests that unlock in a story chapter are
+always shown.
 
 **Where does the data come from?**
 Hideout, item and quest data come from [tarkov.dev](https://tarkov.dev), refreshed at most twice a

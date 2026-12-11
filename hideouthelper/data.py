@@ -38,6 +38,7 @@ CURRENCIES = {ROUBLES: "₽", DOLLARS: "$", EUROS: "€"}
 SKILL_NAMES = {"HideoutManagement": "Hideout Management"}
 USER_AGENT = "tarkov-hideout-helper/1.0"
 MAX_QUEST_KINDS = 10
+FENCE = "Fence"  # his reputation is your Scav karma
 
 
 def _plain(text: str) -> str:
@@ -115,7 +116,11 @@ class Quest:
     one_of: list[str] = field(default_factory=list)  # or: any one of these quests done unlocks it
     trader_levels: list[tuple[str, int]] = field(default_factory=list)  # (trader, loyalty level)
     trader_quests: int = 0             # how many of its trader's quests must be done first (wiki)
-    other_reqs: bool = False           # the wiki lists other requirements (story chapter, Scav karma...)
+    # trader reputation it needs: (trader, ">=" / "<=" / "<" / ">", value); Fence's is Scav karma
+    reputation: list[tuple[str, str, float]] = field(default_factory=list)
+    story: bool = False                # unlocks through a story chapter (wiki)
+    edition: str = ""                  # only for buyers of this game edition (wiki)
+    other_reqs: bool = False           # the wiki lists other requirements the app doesn't understand
     hand_ins: list[HandIn] = field(default_factory=list)                # Found-in-Raid ones only
     need_level: int = 0                # its own level, or the level its trader loyalty levels need
     level: int = 0                     # player level it needs, counting every quest before it
@@ -279,6 +284,10 @@ class HideoutDb:
             trader_levels = [(self.trader_names.get(r["trader"], ""), int(r["value"]))
                              for r in t.get("traderRequirements") or []
                              if r.get("requirementType", "level") == "level" and r.get("trader")]
+            reputation = [(self.trader_names.get(r["trader"], ""), str(r.get("compareMethod") or ">="),
+                           float(r["value"]))
+                          for r in t.get("traderRequirements") or []
+                          if r.get("requirementType") == "reputation" and r.get("trader")]
             q = self.quests.get(name)
             if q is not None:  # the other side's copy
                 if q.faction != faction:
@@ -286,10 +295,12 @@ class HideoutDb:
                 q.min_level = min(q.min_level, int(t.get("minPlayerLevel") or 0))
                 q.requires += [r for r in requires if r not in q.requires and r[0] != name]
                 q.trader_levels += [r for r in trader_levels if r not in q.trader_levels]
+                q.reputation += [r for r in reputation if r not in q.reputation]
                 continue
             q = Quest(tid, name, self.trader_names.get(t.get("trader"), ""), int(t.get("minPlayerLevel") or 0),
                       faction=faction, wiki=t.get("wikiLink") or "", kappa=bool(t.get("kappaRequired")),
-                      requires=[r for r in requires if r[0] != name], trader_levels=trader_levels)
+                      requires=[r for r in requires if r[0] != name], trader_levels=trader_levels,
+                      reputation=reputation)
             for o in t.get("objectives") or []:
                 if o.get("type") != "giveItem" or not o.get("foundInRaid") or o.get("optional"):
                     continue
@@ -340,18 +351,26 @@ class HideoutDb:
             by_title.setdefault(_title_key(quest_wiki_title(q)), q.name)
         for q in self.quests.values():
             by_title.setdefault(_title_key(q.name), q.name)
+        traders = set(self.trader_names.values())
         for q in self.quests.values():
             w = pages.get(quest_wiki_title(q))
             if not isinstance(w, dict):
                 continue
             q.min_level = max(q.min_level, int(w.get("level") or 0))
             q.trader_quests = int(w.get("quests") or 0)
-            q.other_reqs = bool(w.get("other"))
-            ll = int(w.get("ll") or 0)
-            if ll > 1 and q.trader:
-                old = max((n for t, n in q.trader_levels if t == q.trader), default=0)
-                if ll > old:
-                    q.trader_levels = [tl for tl in q.trader_levels if tl[0] != q.trader] + [(q.trader, ll)]
+            # the infobox's loyalty level is for the quest's own trader; the Requirements section names others
+            wanted = [(q.trader, int(w.get("ll") or 0))] if q.trader else []
+            wanted += [(str(t), int(n)) for t, n in w.get("traders") or [] if str(t) in traders]
+            for trader, ll in wanted:
+                old = max((n for t, n in q.trader_levels if t == trader), default=0)
+                if ll > 1 and ll > old:
+                    q.trader_levels = [tl for tl in q.trader_levels if tl[0] != trader] + [(trader, ll)]
+            karma = w.get("karma")
+            if karma and not any(r[0] == FENCE for r in q.reputation):
+                q.reputation.append((FENCE, str(karma[0]), float(karma[1])))
+            q.story = bool(w.get("story"))
+            q.edition = str(w.get("edition") or "")
+            q.other_reqs = bool(w.get("other")) and not (w.get("traders") or karma or q.story or q.edition)
             if q.requires or q.one_of:  # tarkov.dev's own list wins
                 continue
             before = []
@@ -530,7 +549,7 @@ def refresh_wiki_links(mode: str, max_age: float = WIKI_MAX_AGE) -> None:
 WIKI_API = "https://escapefromtarkov.fandom.com/api.php"
 QUEST_WIKI = CACHE_DIR / "wiki_quests.json"  # same for PvP and PvE
 WIKI_BATCH = 50  # page titles per request (the API's limit)
-QUEST_WIKI_VERSION = 3  # raise when parse_quest_page() reads more: an older saved copy is then read again
+QUEST_WIKI_VERSION = 4  # raise when parse_quest_page() reads more: an older saved copy is then read again
 
 
 def quest_wiki_title(q: Quest) -> str:
@@ -597,6 +616,28 @@ def parse_quest_page(text: str) -> dict | None:
             "any": bool(re.search(r"(^|[\s>])or([\s<]|$)", re.sub(r"\[\[[^\]]*\]\]", " ", prev), re.I))}
 
 
+def parse_requirements(text: str) -> dict:
+    """What a quest page's ==Requirements== section says beyond quests and levels: {traders: [[trader, LL]],
+    karma: [compare, value] or None, story: unlocks in a story chapter, edition: only for that game edition}."""
+    m = re.search(r"==\s*Requirements\s*==(.*?)(?=\n==[^=]|\Z)", text, re.S | re.I)
+    sec = m.group(1) if m else ""
+    traders = []
+    for line in sec.splitlines():
+        lm = re.search(r"loyalty level\s*(\d+)\s*with(.*)", line, re.I)
+        for t in re.findall(r"\[\[([^\]|#]+)", lm.group(2)) if lm else []:
+            traders.append([t.strip(), int(lm.group(1))])
+    karma = None
+    km = re.search(r"scav karma(?:\]\])?\s+of\s+(at least|at most|no more than|)\s*([+\-−]?)\s*(\d+(?:\.\d+)?)",
+                   sec, re.I)
+    if km:
+        value = float(km.group(3)) * (-1 if km.group(2) in "-−" and km.group(2) else 1)
+        how = km.group(1).lower()
+        karma = [">=" if how == "at least" else "<=" if how else "<=" if value < 0 else ">=", value]
+    em = re.search(r"only available to (?:buyers|owners) of the \"?([^\"\n]+?)\"? edition", text, re.I)
+    return {"traders": traders, "karma": karma, "edition": em.group(1).strip() if em else "",
+            "story": bool(re.search(r"\bstory\b|\[\[Icebreaker\]\]|\[\[Boreas\]\]", sec, re.I))}
+
+
 def load_quest_wiki() -> dict:
     """Saved wiki quest info: page title -> parse_quest_page() result (None = no such quest page)."""
     try:
@@ -617,12 +658,13 @@ def refresh_quest_wiki(titles: list[str], max_age: float = WIKI_MAX_AGE) -> bool
     if not titles or (fresh and all(t in old for t in titles)):
         return False
 
-    def read(batch: list[str]) -> dict:
-        query = urllib.parse.urlencode({
-            "action": "query", "prop": "revisions", "rvprop": "content", "rvslots": "main",
-            "rvsection": "0", "format": "json", "formatversion": "2", "redirects": "1",
-            "titles": "|".join(batch)})
-        d = json.loads(_fetch(f"{WIKI_API}?{query}", timeout=30))["query"]
+    def texts_of(batch: list[str], whole: bool = False) -> dict:
+        """Page title asked for -> its wikitext (top part only unless whole), None when there's no page."""
+        query = {"action": "query", "prop": "revisions", "rvprop": "content", "rvslots": "main",
+                 "format": "json", "formatversion": "2", "redirects": "1", "titles": "|".join(batch)}
+        if not whole:
+            query["rvsection"] = "0"
+        d = json.loads(_fetch(f"{WIKI_API}?{urllib.parse.urlencode(query)}", timeout=30))["query"]
         renamed = {r["from"]: r["to"] for r in (d.get("normalized") or []) + (d.get("redirects") or [])}
         texts = {}
         for p in d.get("pages") or []:
@@ -635,10 +677,14 @@ def refresh_quest_wiki(titles: list[str], max_age: float = WIKI_MAX_AGE) -> bool
             while now in renamed and now not in seen:  # normalized, then redirected
                 seen.add(now)
                 now = renamed[now]
-            out[t] = parse_quest_page(texts[now]) if now in texts else None
+            out[t] = texts.get(now)
         return out
 
+    def read(batch: list[str]) -> dict:
+        return {t: parse_quest_page(text) if text else None for t, text in texts_of(batch).items()}
+
     pages: dict = {}
+    asked = {t: t for t in titles}  # our title -> the page title read
     try:
         for i in range(0, len(titles), WIKI_BATCH):
             pages.update(read(titles[i:i + WIKI_BATCH]))
@@ -647,12 +693,19 @@ def refresh_quest_wiki(titles: list[str], max_age: float = WIKI_MAX_AGE) -> bool
         if retry:
             for t, p in read([f"{t} (quest)" for t in retry]).items():
                 pages[t[:-len(" (quest)")]] = p
+                asked[t[:-len(" (quest)")]] = t
+        # pages that point to their Requirements section (Scav karma, other traders, story): read them whole
+        other = [t for t, p in pages.items() if p and p.get("other")]
+        for i in range(0, len(other), WIKI_BATCH):
+            texts = texts_of([asked[t] for t in other[i:i + WIKI_BATCH]], whole=True)
+            for t in other[i:i + WIKI_BATCH]:
+                pages[t].update(parse_requirements(texts.get(asked[t]) or ""))
     except Exception as e:
         log.warning("Could not read quest pages from the wiki: %s", e)
         return False
-    read = sum(p is not None for p in pages.values())
-    if read < len(titles) // 2:  # the wiki changed its layout?
-        log.warning("Only %d of %d quest pages on the wiki could be read", read, len(titles))
+    got = sum(p is not None for p in pages.values())
+    if got < len(titles) // 2:  # the wiki changed its layout?
+        log.warning("Only %d of %d quest pages on the wiki could be read", got, len(titles))
         return False
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     write_atomic(QUEST_WIKI, json.dumps({"version": QUEST_WIKI_VERSION, "pages": pages}))
