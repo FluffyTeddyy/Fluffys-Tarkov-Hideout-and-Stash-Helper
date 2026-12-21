@@ -8,6 +8,12 @@ progress, downloads, logs) are never touched. Files an older version shipped (it
 that the new one doesn't are removed. If requirements.txt changed, the packages are updated too.
 Anything going wrong leaves the current version in place: the app always starts.
 
+When the release has a small update (ReleaseInfo.python_update: ...-Python-files.json with every
+file's size and SHA-256, and ...-Python-update.zip with the files changed since the release before)
+and this install lacks nothing that isn't in it, only that zip is downloaded: the unchanged files
+come from the install, each checked against the list. Otherwise, or if anything about the small
+one doesn't add up, the full zip.
+
 A git checkout (the developer's copy) is never updated over the top: git does that.
 Turned off with "check_for_app_updates": false in config.json.
 """
@@ -23,7 +29,7 @@ import tempfile
 import urllib.error
 from pathlib import Path
 
-from . import fetch
+from . import exe_update, fetch
 from .info import MANIFEST, AppInfo, local_version, parse_version  # MANIFEST: what the installed version shipped
 
 
@@ -73,33 +79,40 @@ def apply_files(app: AppInfo, src: Path, root: Path, skip: tuple[str, ...] = ())
             (root / rel).unlink()
 
 
+def _unpacked_top(zpath: Path, work: Path) -> Path:
+    unpacked = work / "unpacked"
+    fetch.safe_extract(zpath, unpacked)
+    tops = [p for p in unpacked.iterdir() if p.is_dir()]
+    return tops[0] if len(tops) == 1 else unpacked
+
+
 def install_zip(app: AppInfo, zpath: Path, version: str, root: Path | None = None) -> None:
     """Copies a release's Python zip over root (see the module notes for what's kept)."""
     root = root or app.root
     work = Path(tempfile.mkdtemp(prefix=f"{app.package}_update_"))
     try:
-        unpacked = work / "unpacked"
-        fetch.safe_extract(zpath, unpacked)
-        tops = [p for p in unpacked.iterdir() if p.is_dir()]
-        src = tops[0] if len(tops) == 1 else unpacked
-        if not (src / app.package / "__main__.py").exists() or not (src / "VERSION").exists():
-            raise ValueError(f"the release zip doesn't look like {app.name}")
-
-        req_before = _sha(root / "requirements.txt")
-        apply_files(app, src, root)
-        if _sha(root / "requirements.txt") != req_before and (root / ".venv").exists():
-            print("Updating Python packages...", flush=True)
-            r = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-q",
-                                "--no-cache-dir", "-r", str(root / "requirements.txt")], check=False,
-                               capture_output=True, text=True)  # no console when run windowless
-            if (r.stdout or r.stderr).strip():
-                print((r.stdout + r.stderr).strip(), flush=True)
-            if app.after_pip:
-                subprocess.run([sys.executable, *app.after_pip], cwd=str(root), check=False,
-                               capture_output=True, text=True)
-        print(f"Updated to {version}.", flush=True)
+        install_tree(app, _unpacked_top(zpath, work), version, root)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def install_tree(app: AppInfo, src: Path, version: str, root: Path) -> None:
+    """Copies an unpacked release (src) over root, and updates the packages if requirements.txt changed."""
+    if not (src / app.package / "__main__.py").exists() or not (src / "VERSION").exists():
+        raise ValueError(f"the release zip doesn't look like {app.name}")
+    req_before = _sha(root / "requirements.txt")
+    apply_files(app, src, root)
+    if _sha(root / "requirements.txt") != req_before and (root / ".venv").exists():
+        print("Updating Python packages...", flush=True)
+        r = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-q",
+                            "--no-cache-dir", "-r", str(root / "requirements.txt")], check=False,
+                           capture_output=True, text=True)  # no console when run windowless
+        if (r.stdout or r.stderr).strip():
+            print((r.stdout + r.stderr).strip(), flush=True)
+        if app.after_pip:
+            subprocess.run([sys.executable, *app.after_pip], cwd=str(root), check=False,
+                           capture_output=True, text=True)
+    print(f"Updated to {version}.", flush=True)
 
 
 def install(app: AppInfo, zip_url: str, version: str) -> None:
@@ -110,6 +123,74 @@ def install(app: AppInfo, zip_url: str, version: str) -> None:
         install_zip(app, zpath, version)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------- the small update (ReleaseInfo.python_update) ----------
+def small_update_list(app: AppInfo, rel: dict, root: Path) -> dict | None:
+    """The release's file list if its small update zip has every file this install lacks, else None.
+    The player's own files (keep) don't count: an update never touches them."""
+    if not rel.get("py_patch_zip_url") or not rel.get("py_files_url"):
+        return None
+    lst = exe_update.fetch_file_list(app, rel["py_files_url"])
+    if parse_version(str(lst.get("version", ""))) != parse_version(rel["version"]):
+        return None
+    shipped = {n: fp for n, fp in lst["files"].items() if not kept(app, n)}
+    missing = set(exe_update.files_needed(shipped, root)) - set(lst["update_zip"])
+    if missing:
+        print(f"(The small update lacks {len(missing)} file(s) this install needs: downloading everything.)",
+              flush=True)
+        return None
+    return lst
+
+
+def assemble_small(app: AppInfo, zpath: Path, lst: dict, root: Path, work: Path) -> Path:
+    """The new version, put together in work: the small update zip plus the unchanged files from
+    the install. Every file is checked against the release's list; returns the folder."""
+    src = _unpacked_top(zpath, work)
+    files = lst["files"]
+    for n, (size, digest) in files.items():
+        p = src / n
+        if p.is_file():  # from the zip: must be exactly the listed file
+            if not exe_update._same(p, size, digest):
+                raise ValueError(f"{n} in the update zip isn't the listed file")
+        elif not kept(app, n):  # unchanged: the install's copy, if it still is the listed file
+            if not exe_update._same(root / n, size, digest):
+                raise ValueError(f"{n} isn't the same here any more")
+            p.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(root / n, p)
+    extra = [p for p in src.rglob("*") if p.is_file() and p.relative_to(src).as_posix() not in files]
+    if extra:
+        raise ValueError("the update doesn't match its file list")
+    return src
+
+
+def install_small(app: AppInfo, rel: dict, root: Path | None = None) -> bool:
+    """Installs the release from its small update zip; False (nothing changed) when that can't be
+    done, so the full zip is used. A problem after the download raises: the full zip then too."""
+    root = root or app.root
+    lst = small_update_list(app, rel, root)
+    if lst is None:
+        return False
+    work = Path(tempfile.mkdtemp(prefix=f"{app.package}_update_"))
+    try:
+        zpath = work / "update.zip"
+        print(f"Downloading the changed files ({rel.get('py_patch_zip_size', 0) / 1e6:.1f} MB, "
+              f"{len(lst['update_zip'])} of {len(lst['files'])})...", flush=True)
+        fetch.download(app, rel["py_patch_zip_url"], zpath, timeout=60)
+        install_tree(app, assemble_small(app, zpath, lst, root, work), rel["version"], root)
+        return True
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def install_release(app: AppInfo, rel: dict) -> None:
+    """The small update when it has everything this install lacks, the full Python zip otherwise."""
+    try:
+        if install_small(app, rel):
+            return
+    except Exception as e:  # whatever got copied, the full zip puts every file right
+        print(f"(The small update didn't work: {e}. Downloading everything.)", flush=True)
+    install(app, rel["zip_url"], rel["version"])
 
 
 def update(app: AppInfo, check_only: bool = False) -> int:
@@ -139,7 +220,7 @@ def update(app: AppInfo, check_only: bool = False) -> int:
         return 0
     try:
         print("Downloading and installing it...", flush=True)
-        install(app, rel["zip_url"], rel["version"])
+        install_release(app, rel)
         if app.notes_file:  # the app shows these once ("Updated to ..."): there may be no console to read them
             try:
                 write_notes(app.root / app.notes_file, rel)

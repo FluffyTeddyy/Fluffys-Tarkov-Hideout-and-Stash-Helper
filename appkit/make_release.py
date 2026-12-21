@@ -5,15 +5,24 @@
 The zip holds ReleaseInfo.include (plus appkit's own files) under one top folder, minus every file
 git ignores (so local-only extras in .git/info/exclude never ship) and the maintainer tools, plus
 MANIFEST.txt: what this version ships, so the updater can remove files a later version drops.
+
+With ReleaseInfo.python_update, publish_release also makes (small_update_files):
+    <zip_stem>-<version>-Python-files.json    every file of the zip: {"files": {name: [size, sha256]},
+                                              "update_zip": [names], "version"}
+    <zip_stem>-<version>-Python-update.zip    the files that differ from the last release's list
+An install that lacks only files in the update zip downloads that instead of the full zip
+(self_update). The first release with a list has nothing to compare with: it gets the list only.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import shutil
 import subprocess
 import zipfile
 from pathlib import Path
 
-from .fetch import PYTHON_ZIP_SUFFIX
+from .fetch import PY_FILES_SUFFIX, PY_PATCH_ZIP_SUFFIX, PYTHON_ZIP_SUFFIX
 from .info import MAINTAINER_TOOLS, MANIFEST, AppInfo, ReleaseInfo, local_version, manifest_text
 
 APPKIT_FILES = ("appkit/*.py", "appkit/*.bat")
@@ -64,6 +73,54 @@ def build(app: AppInfo, rel: ReleaseInfo, out_dir: Path | None = None) -> Path:
     raw = sum(p.stat().st_size for p in picked)
     print(f"{len(picked)} files, {raw / 1e6:.1f} MB -> {out.name}: {out.stat().st_size / 1e6:.2f} MB", flush=True)
     return out
+
+
+def zip_fingerprints(app: AppInfo, zpath: Path) -> dict[str, list]:
+    """{"radar/live.py": [size, sha256], ...} for every file of a Python zip, as it lands in an install."""
+    top = app.zip_top + "/"
+    out = {}
+    with zipfile.ZipFile(zpath) as z:
+        for info in z.infolist():
+            if info.is_dir() or not info.filename.startswith(top):
+                continue
+            data = z.read(info)
+            out[info.filename[len(top):]] = [len(data), hashlib.sha256(data).hexdigest()]
+    return dict(sorted(out.items()))
+
+
+def previous_files(app: AppInfo) -> dict | None:
+    """The Python file list of the latest published release (None if it has none, or offline)."""
+    from . import exe_update, fetch
+    try:
+        latest = fetch.latest(app)
+        if not latest or not latest.get("py_files_url"):
+            return None
+        return exe_update.fetch_file_list(app, latest["py_files_url"])["files"]
+    except Exception as e:
+        print(f"(No Python file list from the last release: {e}. This one gets no small update.)", flush=True)
+        return None
+
+
+def small_update_files(app: AppInfo, zpath: Path, prev: dict | None) -> list[Path]:
+    """The file list and (when there's a last release to compare with) the small update zip for the
+    Python zip at zpath; prev: the last release's file list (previous_files)."""
+    files = zip_fingerprints(app, zpath)
+    names = [] if prev is None else [n for n, fp in files.items() if prev.get(n) != fp]
+    stem = zpath.name[:-len(PYTHON_ZIP_SUFFIX)]
+    lst = zpath.with_name(stem + PY_FILES_SUFFIX)
+    lst.write_text(json.dumps({"version": local_version(app.root), "files": files, "update_zip": names}),
+                   encoding="utf-8")
+    if prev is None:
+        print(f"-> {lst.name} (no earlier list: the next release gets the first small update)", flush=True)
+        return [lst]
+    patch = zpath.with_name(stem + PY_PATCH_ZIP_SUFFIX)
+    top = app.zip_top + "/"
+    with zipfile.ZipFile(zpath) as src, zipfile.ZipFile(patch, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for n in names:
+            z.writestr(src.getinfo(top + n), src.read(top + n))
+    print(f"-> {patch.name}: {patch.stat().st_size / 1e6:.2f} MB ({len(names)} of {len(files)} files), "
+          f"{lst.name}", flush=True)
+    return [patch, lst]
 
 
 def main(app: AppInfo, rel: ReleaseInfo) -> int:

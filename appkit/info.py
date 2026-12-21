@@ -68,6 +68,13 @@ class ReleaseInfo:
     trim: tuple[str, ...] = ()       # globs inside _internal to delete (on top of build_exe.DEFAULT_TRIM)
     company: str = "FluffyTeddyy"
     exclude_names: tuple[str, ...] = ()  # file names left out of the Python zip (on top of MAINTAINER_TOOLS)
+    # The Python edition's small updates: each release also gets ...-Python-files.json (every file
+    # with its size and SHA-256) and ...-Python-update.zip (only what changed since the last release),
+    # so an update downloads the changed files only (see make_release and self_update).
+    python_update: bool = False
+    # Files (relative to root) attached to each release as they are, after the zips: e.g. a lone
+    # installer people can download on its own.
+    attach: tuple[str, ...] = ()
 
 
 def parse_version(v: str) -> tuple:

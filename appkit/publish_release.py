@@ -4,8 +4,9 @@
     .venv\\Scripts\\python -m tools.publish_release "What changed" --minor    # 1.2.3 -> 1.3.0
     .venv\\Scripts\\python -m tools.publish_release "What changed" --version 2.0.0
 
-Bumps VERSION and the README's "Latest version: ..." line, builds the Python zip (make_release) and
-the exe edition (build_exe), then runs `git add -A`, commits, pushes, and creates the GitHub release.
+Bumps VERSION and the README's "Latest version: ..." line, builds the Python zip (make_release),
+its small update (ReleaseInfo.python_update) and the exe edition (build_exe), then runs
+`git add -A`, commits, pushes, and creates the GitHub release (plus ReleaseInfo.attach files).
 Run it with the app's .venv Python: the exe is built from its packages. Needs Git and the GitHub
 CLI, signed in. --no-exe leaves the exe edition out (exe players then stay on their version).
 
@@ -85,7 +86,14 @@ def main(app: AppInfo, rel: ReleaseInfo, argv: list[str] | None = None) -> int:
     from . import build_exe, make_release
     try:
         zip_path = make_release.build(app, rel)
-        exe_files = [] if args.no_exe else build_exe.build(app, rel)  # full zip, update zip, file list
+        # The Python edition's small update and file list (ReleaseInfo.python_update)
+        extra = make_release.small_update_files(app, zip_path, make_release.previous_files(app)) \
+            if rel.python_update else []
+        extra += [app.root / a for a in rel.attach]
+        missing = [str(p) for p in extra if not p.is_file()]
+        if missing:
+            raise SystemExit(f"missing: {', '.join(missing)}")
+        extra += [] if args.no_exe else build_exe.build(app, rel)  # full zip, update zip, file list
     except BaseException:
         version_file.write_text(current + "\n", encoding="utf-8")
         readme_file.write_text(readme, encoding="utf-8")
@@ -96,8 +104,8 @@ def main(app: AppInfo, rel: ReleaseInfo, argv: list[str] | None = None) -> int:
     run(git, "push")
     # The Python zip goes up first and on its own: see the notes at the top.
     run(gh, "release", "create", f"v{new}", str(zip_path), "--title", f"v{new}", "--notes", args.notes)
-    if exe_files:
-        run(gh, "release", "upload", f"v{new}", *map(str, exe_files))
+    if extra:
+        run(gh, "release", "upload", f"v{new}", *map(str, extra))
         names = [n for n in run(gh, "api", f"repos/{{owner}}/{{repo}}/releases/tags/v{new}", "--jq",
                                 ".assets[].name", capture=True).split() if n.lower().endswith(".zip")]
         if names and names[0] != zip_path.name:

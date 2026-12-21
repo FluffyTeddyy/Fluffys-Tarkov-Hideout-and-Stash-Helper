@@ -1,8 +1,10 @@
 """GitHub releases: which files the latest release has, downloads, and unpacking zips safely.
 
-A release carries up to four files, told apart by how their names end (ignoring case):
+A release carries up to six files, told apart by how their names end (ignoring case):
     ...-Python.zip            the Python edition (make_release). Uploaded FIRST: old run.bat
                               updaters install the release's first .zip.
+    ...-Python-update.zip     the Python edition's small update: the files changed since the last release
+    ...-Python-files.json     every file of the Python edition with its size and SHA-256
     ...-Windows.zip           the exe edition, complete (build_exe)
     ...-Windows-update.zip    the exe edition's small update: only files that change between versions
     ...-Windows-files.json    every file of the exe edition with its size and SHA-256
@@ -30,6 +32,8 @@ PYTHON_ZIP_SUFFIX = "-Python.zip"
 EXE_ZIP_SUFFIX = "-Windows.zip"
 PATCH_ZIP_SUFFIX = "-Windows-update.zip"
 FILES_SUFFIX = "-Windows-files.json"
+PY_PATCH_ZIP_SUFFIX = "-Python-update.zip"
+PY_FILES_SUFFIX = "-Python-files.json"
 CREDENTIAL_TIMEOUT = 20  # Git Credential Manager can take a few seconds to start
 
 _tokens: dict[str, str] = {}  # repo -> token, asked once per run
@@ -102,9 +106,10 @@ def _private_release(app: AppInfo) -> dict | None:
 
 
 def latest(app: AppInfo) -> dict | None:
-    """The newest published release: {"version", "zip_url" (Python edition), "exe_zip_url",
-    "exe_zip_size", "patch_zip_url", "patch_zip_size", "files_url", "notes"}, or None (no release
-    yet, or one without zips). A url is "" when the release lacks that file."""
+    """The newest published release: {"version", "zip_url" (Python edition), "py_patch_zip_url",
+    "py_patch_zip_size", "py_files_url", "exe_zip_url", "exe_zip_size", "patch_zip_url",
+    "patch_zip_size", "files_url", "notes"}, or None (no release yet, or one without zips).
+    A url is "" when the release lacks that file."""
     if app.private:
         rel = _private_release(app)
         if rel is None:
@@ -126,11 +131,15 @@ def latest(app: AppInfo) -> dict | None:
         found = [a for a in assets if a.get("name", "").lower().endswith(suffix.lower())]
         return found[0] if found else {}
     exe, patch, files = ending(EXE_ZIP_SUFFIX), ending(PATCH_ZIP_SUFFIX), ending(FILES_SUFFIX)
-    src = [a for a in zips if a is not exe and a is not patch]
+    py_patch, py_files = ending(PY_PATCH_ZIP_SUFFIX), ending(PY_FILES_SUFFIX)
+    src = [a for a in zips if a is not exe and a is not patch and a is not py_patch]
     if app.private:
         src = [a for a in src if a.get("name", "").lower().endswith(PYTHON_ZIP_SUFFIX.lower())]
     return {"version": rel.get("tag_name", ""),
             "zip_url": src[0][url_key] if src else "",
+            "py_patch_zip_url": py_patch.get(url_key, ""),
+            "py_patch_zip_size": int(py_patch.get("size") or 0),
+            "py_files_url": py_files.get(url_key, ""),
             "exe_zip_url": exe.get(url_key, ""),
             "exe_zip_size": int(exe.get("size") or 0),
             "patch_zip_url": patch.get(url_key, ""),
