@@ -32,6 +32,9 @@ class AppInfo:
     # Copies one release file over the install (rel, src, dst); None = a plain copy. For files that
     # mix shipped data and the player's own (PoT: quests made in the quest editor).
     copy_file: Callable[[str, Path, Path], None] | None = None
+    # The repo is private: requests sign in (GH_TOKEN / GITHUB_TOKEN, or Git's stored GitHub sign-in)
+    # and only releases with this app's Python zip count (see fetch).
+    private: bool = False
 
     @property
     def user_agent(self) -> str:
