@@ -10,8 +10,9 @@ its small update (ReleaseInfo.python_update) and the exe edition (build_exe), th
 Run it with the app's .venv Python: the exe is built from its packages. Needs Git and the GitHub
 CLI, signed in. --no-exe leaves the exe edition out (exe players then stay on their version).
 
-The Python zip is uploaded first, on its own: old run.bat updaters install the release's first
-.zip, so it has to stay the first one.
+The Python zip is uploaded first, on its own. Old run.bat updaters install the first .zip GitHub
+lists (it lists assets by name), so the end checks that it still comes first (first_zip_warning).
+Updaters since the Python small update skip its -Python-update.zip.
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .fetch import PY_PATCH_ZIP_SUFFIX
 from .info import AppInfo, ReleaseInfo
 
 LATEST_LINE = re.compile(r"Latest version: [0-9.]+, released [A-Z][a-z]+ [0-9]{4}")
@@ -50,6 +52,23 @@ def find_exe(name: str, *fallbacks: str) -> str:
 def bumped(current: str, minor: bool) -> str:
     major, mi, patch = (list(map(int, current.split("."))) + [0, 0, 0])[:3]
     return f"{major}.{mi + 1}.0" if minor else f"{major}.{mi}.{patch + 1}"
+
+
+def first_zip_warning(app: AppInfo, new: str, names: list[str], zip_name: str) -> str:
+    """A warning when old updaters would take another zip of the release than the Python zip, else "".
+
+    Old run.bat updaters install the first .zip GitHub lists (by name, not upload order) that isn't
+    an exe zip. A private app's updater has only ever taken the -Python.zip, so the small update
+    zip listed before it is fine there.
+    """
+    zips = [n for n in names if n.lower().endswith(".zip")]
+    if app.private:
+        zips = [n for n in zips if not n.endswith(PY_PATCH_ZIP_SUFFIX)]
+    if not zips or zips[0] == zip_name:
+        return ""
+    before = f" from before {app.first_zip_before}" if app.first_zip_before else ""
+    return (f"WARNING: the first zip of v{new} is {zips[0]}, not {zip_name}. run.bat installs{before} "
+            "can't update until the other zips are deleted from the release and uploaded again.")
 
 
 def main(app: AppInfo, rel: ReleaseInfo, argv: list[str] | None = None) -> int:
@@ -106,11 +125,10 @@ def main(app: AppInfo, rel: ReleaseInfo, argv: list[str] | None = None) -> int:
     run(gh, "release", "create", f"v{new}", str(zip_path), "--title", f"v{new}", "--notes", args.notes)
     if extra:
         run(gh, "release", "upload", f"v{new}", *map(str, extra))
-        names = [n for n in run(gh, "api", f"repos/{{owner}}/{{repo}}/releases/tags/v{new}", "--jq",
-                                ".assets[].name", capture=True).split() if n.lower().endswith(".zip")]
-        if names and names[0] != zip_path.name:
-            before = f" from before {app.first_zip_before}" if app.first_zip_before else ""
-            print(f"WARNING: the first zip of v{new} is {names[0]}, not {zip_path.name}. run.bat installs{before} "
-                  "can't update until the exe zips are deleted from the release and uploaded again.", flush=True)
+        names = run(gh, "api", f"repos/{{owner}}/{{repo}}/releases/tags/v{new}", "--jq", ".assets[].name",
+                    capture=True).split()
+        warning = first_zip_warning(app, new, names, zip_path.name)
+        if warning:
+            print(warning, flush=True)
     print(f"\nPublished v{new}. Everyone gets it the next time they start {app.name}.", flush=True)
     return 0
