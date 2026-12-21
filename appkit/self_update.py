@@ -55,6 +55,15 @@ def _sha(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else ""
 
 
+def _copy_in(app: AppInfo, src: Path, root: Path, rel: str) -> None:
+    dst = root / rel
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if app.copy_file:
+        app.copy_file(rel, src / rel, dst)
+    else:
+        shutil.copy2(src / rel, dst)
+
+
 def apply_files(app: AppInfo, src: Path, root: Path, skip: tuple[str, ...] = ()) -> None:
     """Copies an unpacked release (src) over the install (root): every file but the player's own
     (app.keep) and `skip`; files the old version shipped (its MANIFEST.txt) that the new one
@@ -66,14 +75,8 @@ def apply_files(app: AppInfo, src: Path, root: Path, skip: tuple[str, ...] = ())
     manifest = root / MANIFEST
     old_files = manifest.read_text(encoding="utf-8").split() if manifest.exists() else []
     for rel in new_files:
-        if left_alone(rel):
-            continue
-        dst = root / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        if app.copy_file:
-            app.copy_file(rel, src / rel, dst)
-        else:
-            shutil.copy2(src / rel, dst)
+        if not left_alone(rel):
+            _copy_in(app, src, root, rel)
     for rel in set(old_files) - set(new_files):  # shipped before, gone now
         if not left_alone(rel) and not fetch.unsafe(rel) and (root / rel).is_file():
             (root / rel).unlink()
@@ -96,22 +99,37 @@ def install_zip(app: AppInfo, zpath: Path, version: str, root: Path | None = Non
         shutil.rmtree(work, ignore_errors=True)
 
 
+LAST = ("requirements.txt", "VERSION")  # copied once the packages are in: a failed update is tried again
+
+
+class PackagesFailed(RuntimeError):
+    """pip couldn't install the new release's packages; the full zip wouldn't help."""
+
+
 def install_tree(app: AppInfo, src: Path, version: str, root: Path) -> None:
-    """Copies an unpacked release (src) over root, and updates the packages if requirements.txt changed."""
+    """Copies an unpacked release (src) over root, and updates the packages if requirements.txt
+    changed. requirements.txt and VERSION go in last, so when the copy or pip fails the install
+    still has its old VERSION and the next start installs the release again."""
     if not (src / app.package / "__main__.py").exists() or not (src / "VERSION").exists():
         raise ValueError(f"the release zip doesn't look like {app.name}")
-    req_before = _sha(root / "requirements.txt")
-    apply_files(app, src, root)
-    if _sha(root / "requirements.txt") != req_before and (root / ".venv").exists():
+    new_req = src / "requirements.txt"
+    req_changed = new_req.exists() and _sha(new_req) != _sha(root / "requirements.txt")
+    apply_files(app, src, root, skip=LAST)
+    if req_changed and (root / ".venv").exists():
         print("Updating Python packages...", flush=True)
         r = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-q",
-                            "--no-cache-dir", "-r", str(root / "requirements.txt")], check=False,
+                            "--no-cache-dir", "-r", str(new_req)], check=False,
                            capture_output=True, text=True)  # no console when run windowless
         if (r.stdout or r.stderr).strip():
             print((r.stdout + r.stderr).strip(), flush=True)
+        if r.returncode != 0:
+            raise PackagesFailed("pip couldn't install the new Python packages")
         if app.after_pip:
             subprocess.run([sys.executable, *app.after_pip], cwd=str(root), check=False,
                            capture_output=True, text=True)
+    for rel in LAST:
+        if (src / rel).is_file():
+            _copy_in(app, src, root, rel)
     print(f"Updated to {version}.", flush=True)
 
 
@@ -188,6 +206,8 @@ def install_release(app: AppInfo, rel: dict) -> None:
     try:
         if install_small(app, rel):
             return
+    except PackagesFailed:
+        raise  # the full zip has the same packages
     except Exception as e:  # whatever got copied, the full zip puts every file right
         print(f"(The small update didn't work: {e}. Downloading everything.)", flush=True)
     install(app, rel["zip_url"], rel["version"])
