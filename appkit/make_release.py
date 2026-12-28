@@ -95,7 +95,9 @@ def previous_files(app: AppInfo) -> dict | None:
         latest = fetch.latest(app)
         if not latest or not latest.get("py_files_url"):
             return None
-        return exe_update.fetch_file_list(app, latest["py_files_url"])["files"]
+        return exe_update.fetch_file_list(app, latest["py_files_url"],
+                                          expected_size=latest.get("py_files_size") or 0,
+                                          expected_digest=latest.get("py_files_digest") or "")["files"]
     except Exception as e:
         print(f"(No Python file list from the last release: {e}. This one gets no small update.)", flush=True)
         return None

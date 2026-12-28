@@ -133,11 +133,13 @@ def install_tree(app: AppInfo, src: Path, version: str, root: Path) -> None:
     print(f"Updated to {version}.", flush=True)
 
 
-def install(app: AppInfo, zip_url: str, version: str) -> None:
+def install(app: AppInfo, zip_url: str, version: str,
+            expected_size: int = 0, expected_digest: str = "") -> None:
     work = Path(tempfile.mkdtemp(prefix=f"{app.package}_download_"))
     try:
         zpath = work / "release.zip"
-        fetch.download(app, zip_url, zpath, timeout=60)
+        fetch.download(app, zip_url, zpath, timeout=60,
+                       expected_size=expected_size, expected_digest=expected_digest)
         install_zip(app, zpath, version)
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -149,7 +151,9 @@ def small_update_list(app: AppInfo, rel: dict, root: Path) -> dict | None:
     The player's own files (keep) don't count: an update never touches them."""
     if not rel.get("py_patch_zip_url") or not rel.get("py_files_url"):
         return None
-    lst = exe_update.fetch_file_list(app, rel["py_files_url"])
+    lst = exe_update.fetch_file_list(app, rel["py_files_url"],
+                                     expected_size=rel.get("py_files_size") or 0,
+                                     expected_digest=rel.get("py_files_digest") or "")
     if parse_version(str(lst.get("version", ""))) != parse_version(rel["version"]):
         return None
     shipped = {n: fp for n, fp in lst["files"].items() if not kept(app, n)}
@@ -192,9 +196,11 @@ def install_small(app: AppInfo, rel: dict, root: Path | None = None) -> bool:
     work = Path(tempfile.mkdtemp(prefix=f"{app.package}_update_"))
     try:
         zpath = work / "update.zip"
-        print(f"Downloading the changed files ({rel.get('py_patch_zip_size', 0) / 1e6:.1f} MB, "
+        size = rel.get("py_patch_zip_size") or 0
+        print(f"Downloading the changed files ({size / 1e6:.1f} MB, "
               f"{len(lst['update_zip'])} of {len(lst['files'])})...", flush=True)
-        fetch.download(app, rel["py_patch_zip_url"], zpath, timeout=60)
+        fetch.download(app, rel["py_patch_zip_url"], zpath, timeout=60,
+                       expected_size=size, expected_digest=rel.get("py_patch_zip_digest") or "")
         install_tree(app, assemble_small(app, zpath, lst, root, work), rel["version"], root)
         return True
     finally:
@@ -210,7 +216,8 @@ def install_release(app: AppInfo, rel: dict) -> None:
         raise  # the full zip has the same packages
     except Exception as e:  # whatever got copied, the full zip puts every file right
         print(f"(The small update didn't work: {e}. Downloading everything.)", flush=True)
-    install(app, rel["zip_url"], rel["version"])
+    install(app, rel["zip_url"], rel["version"],
+            expected_size=rel.get("zip_size") or 0, expected_digest=rel.get("zip_digest") or "")
 
 
 def update(app: AppInfo, check_only: bool = False) -> int:

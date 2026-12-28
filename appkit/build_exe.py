@@ -194,7 +194,9 @@ def previous_files(app: AppInfo) -> dict | None:
         latest = fetch.latest(app)
         if not latest or not latest.get("files_url"):
             return None
-        return exe_update.fetch_file_list(app, latest["files_url"])["files"]
+        return exe_update.fetch_file_list(app, latest["files_url"],
+                                          expected_size=latest.get("files_size") or 0,
+                                          expected_digest=latest.get("files_digest") or "")["files"]
     except Exception as e:
         print(f"(No file list from the last release: {e}. The update zip holds the exe and data only.)", flush=True)
         return None

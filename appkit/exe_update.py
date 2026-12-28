@@ -129,9 +129,9 @@ def files_needed(files: dict, root: Path, tick=None) -> list[str]:
     return need
 
 
-def fetch_file_list(app: AppInfo, url: str) -> dict:
-    with fetch.open_url(app, url) as r:
-        lst = json.loads(r.read().decode("utf-8"))
+def fetch_file_list(app: AppInfo, url: str, expected_size: int = 0, expected_digest: str = "") -> dict:
+    raw = fetch.read_bytes(app, url, expected_size=expected_size, expected_digest=expected_digest)
+    lst = json.loads(raw.decode("utf-8"))
     if not isinstance(lst.get("files"), dict) or not isinstance(lst.get("update_zip"), list):
         raise ValueError("unexpected file list")
     bad = [n for n in [*lst["files"], *lst["update_zip"]] if not isinstance(n, str) or fetch.unsafe(n)]
@@ -144,7 +144,9 @@ def small_update(app: AppInfo, rel: dict, root: Path, tick=None) -> dict | None:
     """The release's file list if its update zip has everything this install lacks, else None."""
     if not rel.get("patch_zip_url") or not rel.get("files_url"):
         return None
-    lst = fetch_file_list(app, rel["files_url"])
+    lst = fetch_file_list(app, rel["files_url"],
+                          expected_size=rel.get("files_size") or 0,
+                          expected_digest=rel.get("files_digest") or "")
     need = files_needed(lst["files"], root, tick)
     missing = set(need) - set(lst["update_zip"])
     if missing:
@@ -256,7 +258,8 @@ def prepare(app: AppInfo, rel: dict, root: Path, zpath: Path, progress=None,
         size = rel.get("patch_zip_size") or 0
         try:
             status(f"Downloading the changed files ({size / 1e6:.1f} MB)…")
-            fetch.download(app, rel["patch_zip_url"], zpath, sized(size))
+            fetch.download(app, rel["patch_zip_url"], zpath, sized(size),
+                           expected_size=size, expected_digest=rel.get("patch_zip_digest") or "")
             status("Installing…", installing=True)
             new_dir = unpack_small(app, zpath, lst, root, tick=lambda: status("Installing…", installing=True))
             log.info("Small update to %s ready (%.1f MB downloaded)", rel["version"], zpath.stat().st_size / 1e6)
@@ -268,7 +271,8 @@ def prepare(app: AppInfo, rel: dict, root: Path, zpath: Path, progress=None,
             shutil.rmtree(root / UPDATE_DIR, ignore_errors=True)
     size = rel.get("exe_zip_size") or 0
     status(f"Downloading ({size / 1e6:.0f} MB)…")
-    fetch.download(app, rel["exe_zip_url"], zpath, sized(size))
+    fetch.download(app, rel["exe_zip_url"], zpath, sized(size),
+                   expected_size=size, expected_digest=rel.get("exe_zip_digest") or "")
     status("Installing…", installing=True)
     return unpack(app, zpath, root)
 
